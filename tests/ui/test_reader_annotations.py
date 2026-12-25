@@ -187,10 +187,13 @@ def test_delete_from_pane_asks_confirmation(qtbot, loaded_window, monkeypatch):
     reader.delete_annotation_button.click()
     assert len(reader.annotations_for_book()) == 1  # «Нет» — ничего не стёрто
 
+    answers = iter(
+        [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]  # undo — нет
+    )
     monkeypatch.setattr(
         QMessageBox,
         "question",
-        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
+        staticmethod(lambda *a, **k: next(answers)),
     )
     reader.delete_annotation_button.click()
     assert reader.annotations_for_book() == []
@@ -240,10 +243,13 @@ def test_context_menu_russian_colors_and_confirmed_delete(
     )
     delete_action.trigger()
     assert len(reader.annotations_for_book()) == 1
+    answers = iter(
+        [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]  # undo — нет
+    )
     monkeypatch.setattr(
         QMessageBox,
         "question",
-        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
+        staticmethod(lambda *a, **k: next(answers)),
     )
     delete_action.trigger()
     assert reader.annotations_for_book() == []
@@ -356,6 +362,28 @@ def test_export_to_unwritable_path_warns(
     assert "Химик" in ok_path.read_text(encoding="utf-8")
 
 
+def test_delete_undo_restores_annotation(qtbot, loaded_window, monkeypatch):
+    reader = open_sample_reader(loaded_window)
+    reader.load_chapter(1)
+    select_quote(reader, 1, "Химик")
+    annotation = reader.create_annotation_from_selection(note="верни меня")
+    assert annotation is not None
+    reader.annotations_button.click()
+    reader.annotations_list.setCurrentRow(0)
+
+    answers = iter(
+        [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Yes]  # удалить, undo
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: next(answers))
+    )
+    reader.delete_annotation_button.click()
+    restored = reader.annotations_for_book()
+    assert [a.id for a in restored] == [annotation.id]
+    assert restored[0].note == "верни меня"
+    assert reader._last_deleted is None
+
+
 def test_save_failure_warns_user(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
@@ -374,3 +402,29 @@ def test_save_failure_warns_user(qtbot, loaded_window, monkeypatch):
     select_quote(reader, 1, "Химик")
     assert reader.create_annotation_from_selection() is not None
     assert warnings and "Заметки не сохранены" in warnings[0][1]
+
+
+def test_save_failure_warns_on_update_and_remove(
+    qtbot, loaded_window, monkeypatch
+):
+    reader = open_sample_reader(loaded_window)
+    reader.load_chapter(1)
+    select_quote(reader, 1, "Химик")
+    annotation = reader.create_annotation_from_selection()
+    assert annotation is not None
+
+    def failing_save(self):
+        self.last_save_error = "OSError: disk full"
+        return False
+
+    monkeypatch.setattr(AnnotationStore, "save", failing_save)
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        staticmethod(lambda *args, **kwargs: warnings.append(args) or None),
+    )
+    assert reader.update_annotation(annotation.id, note="не ляжет на диск") is True
+    assert reader.remove_annotation(annotation.id) is True
+    titles = [w[1] for w in warnings]
+    assert titles.count("Заметки не сохранены") == 2

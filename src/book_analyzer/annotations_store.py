@@ -17,9 +17,10 @@ import json
 import logging
 import shutil
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from book_analyzer.core.annotations import (
     Annotation,
@@ -121,23 +122,49 @@ class AnnotationStore:
             return None
         return raw
 
+    # Цепочка миграций формата: ключ — версия, с которой мигрируем.
+    # Появятся шаги вида ``1: _migrate_v1_to_v2`` вместе с версией 2;
+    # пока шагов нет, потому что версий старше текущей тоже нет.
+    _MIGRATION_STEPS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {}
+
     def _migrate(self, data: dict[str, Any]) -> dict[str, Any] | None:
-        """Проверка версии и заготовка миграций формата стора.
+        """Проверка версии и миграции формата стора цепочкой шагов.
 
         Версия выше текущей (напр. файл от будущего приложения) молча как
-        текущая не читается — возвращаем ``None`` и сохраняем оригинал
-        бэкапом при перезаписи. Когда появится версия 2, миграции
-        добавляются цепочкой здесь: ``_migrate_v1_to_v2`` и т.д.
+        текущая не читается — возвращаем ``None``; оригинал при этом
+        сохраняется бэкапом (``.bak``) перед любой перезаписью, а не
+        стирается молча. Версии ниже текущей идут по ``_MIGRATION_STEPS``;
+        отсутствующий шаг — тоже отказ с логом, а не угадывание формата.
         """
         version = data.get("version")
-        if version == STORE_VERSION and not isinstance(version, bool):
-            return data
-        logger.warning(
-            "Неподдерживаемая версия файла заметок %s в %s — не загружаю",
-            version,
-            self.path,
-        )
-        return None
+        if isinstance(version, bool) or not isinstance(version, int):
+            logger.warning(
+                "Неподдерживаемая версия файла заметок %r в %s — не загружаю",
+                version,
+                self.path,
+            )
+            return None
+        if version > STORE_VERSION:
+            logger.warning(
+                "Файл заметок версии %d новее поддерживаемой %d в %s — не загружаю",
+                version,
+                STORE_VERSION,
+                self.path,
+            )
+            return None
+        current = data
+        while version < STORE_VERSION:
+            step = self._MIGRATION_STEPS.get(version)
+            if step is None:
+                logger.warning(
+                    "Нет миграции формата заметок с версии %d в %s — не загружаю",
+                    version,
+                    self.path,
+                )
+                return None
+            current = step(current)
+            version += 1
+        return current
 
     def _backup_before_overwrite(self) -> None:
         """Один раз перед перезаписью неполностью загруженного файла —
@@ -182,24 +209,41 @@ class AnnotationStore:
     def all(self) -> list[Annotation]:
         return list(self._annotations)
 
-    def list_for_book(self, book_path: str | None) -> list[Annotation]:
+    def list_for_book(
+        self, book_path: str | None = None, book_id: str | None = None
+    ) -> list[Annotation]:
+        """Заметки книги: совпадение по ``book_id`` ИЛИ по нормализованному пути.
+
+        Легаси-записи без ``book_id`` находятся по пути и тут же
+        мигрируют в памяти (следующая запись стора проставит id на диск).
+        Записи с ``book_id``, но другим путём (книга переименована),
+        находятся по id.
+        """
         normalized = normalize_book_path(book_path)
-        if not normalized:
+        if not normalized and not book_id:
             return []
-        return sort_annotations(
-            [
-                a
-                for a in self._annotations
-                if normalize_book_path(a.book_path) == normalized
-            ]
-        )
+        matched: list[Annotation] = []
+        for annotation in self._annotations:
+            by_id = bool(book_id) and annotation.book_id == book_id
+            by_path = bool(normalized) and (
+                normalize_book_path(annotation.book_path) == normalized
+            )
+            if by_id or by_path:
+                if book_id and not annotation.book_id:
+                    annotation.book_id = book_id  # миграция легаси-записи
+                matched.append(annotation)
+        return sort_annotations(matched)
 
     def find_duplicate(
-        self, book_path: str | None, chapter_index: int, quote: str
+        self,
+        book_path: str | None,
+        chapter_index: int,
+        quote: str,
+        book_id: str | None = None,
     ) -> Annotation | None:
         """Та же цитата в той же главе этой книги (пути нормализуются)."""
         return find_duplicate(
-            self.list_for_book(book_path), chapter_index, quote
+            self.list_for_book(book_path, book_id), chapter_index, quote
         )
 
     def get(self, annotation_id: str) -> Annotation | None:
@@ -213,7 +257,10 @@ class AnnotationStore:
         if annotation.book_path:
             annotation.book_path = normalize_book_path(annotation.book_path)
         existing = self.find_duplicate(
-            annotation.book_path, annotation.chapter_index, annotation.quote
+            annotation.book_path,
+            annotation.chapter_index,
+            annotation.quote,
+            annotation.book_id or None,
         )
         if existing is not None:
             return existing

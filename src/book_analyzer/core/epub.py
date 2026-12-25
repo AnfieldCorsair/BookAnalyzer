@@ -85,6 +85,12 @@ class _TextExtractor:
         if name == "br":
             self._flush()
             return
+        if name == "img":
+            # Картинки текстом не читаются — оставляем явный маркер,
+            # чтобы в иллюстрированной книге не было молчаливых дыр.
+            alt = " ".join((element.get("alt") or "").split())
+            self._buffer.append(f" [изображение: {alt}] " if alt else " [изображение] ")
+            return
         is_block = name in _BLOCKS
         if is_block:
             self._flush()
@@ -233,6 +239,10 @@ def parse_epub(data: bytes) -> EpubBook:
     if sum(info.file_size for info in infos) > MAX_EPUB_UNPACKED_SIZE:
         raise EpubError("EPUB слишком большой после распаковки")
     names = {posixpath.normpath(info.filename): info.filename for info in infos}
+    if "META-INF/encryption.xml" in names:
+        raise EpubError(
+            "EPUB защищён DRM (encryption.xml) — такие книги не поддерживаются"
+        )
 
     opf_path = _find_opf_path(archive, names)
     normalized_opf = posixpath.normpath(opf_path)
@@ -269,7 +279,9 @@ def parse_epub(data: bytes) -> EpubBook:
             lines = lines[1:]  # заголовок уже вынесен в Chapter.title
         content = "\n\n".join(lines).strip()
         if content:
-            chapters.append(Chapter(chapter_title, content))
+            # chapter_id — путь документа в архиве: устойчивее индекса
+            # при переупорядочивании spine при реэкспорте книги.
+            chapters.append(Chapter(chapter_title, content, chapter_id=relative))
     if not chapters:
         raise EpubError("EPUB без текстовых документов в spine")
     return EpubBook(title=title or "Без названия", author=author, chapters=tuple(chapters))

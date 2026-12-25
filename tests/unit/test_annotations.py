@@ -274,6 +274,53 @@ def test_resolve_anchor_partial_context_after_edit():
     assert start == edited.index("Пёс лежит") + len("Пёс лежит ")
 
 
+def test_duplicate_detection_normalizes_whitespace(tmp_path):
+    store = AnnotationStore(tmp_path / "annotations.json")
+    first = store.add(make_annotation(quote="фраза   с\nразными   пробелами"))
+    again = store.add(make_annotation(quote="фраза с разными пробелами"))
+    assert again.id == first.id  # одна заметка, не две
+    assert len(store.list_for_book("books/a.txt")) == 1
+
+
+def test_book_id_matching_and_legacy_path_migration(tmp_path):
+    path = tmp_path / "annotations.json"
+    payload = {
+        "version": 1,
+        "annotations": [
+            {  # легаси: только относительный путь, без book_id
+                "quote": "старая заметка",
+                "chapter_index": 0,
+                "book_path": "books/legacy.txt",
+            },
+            {  # книга переехала: путь другой, id тот же
+                "quote": "переехавшая",
+                "chapter_index": 0,
+                "book_path": "/old/place/moved.txt",
+                "book_id": "content-hash-1",
+            },
+        ],
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    store = AnnotationStore(path)
+    found = store.list_for_book("books/legacy.txt", "content-hash-1")
+    assert {a.quote for a in found} == {"старая заметка", "переехавшая"}
+    legacy_in_memory = next(a for a in store.all() if a.quote == "старая заметка")
+    assert legacy_in_memory.book_id == "content-hash-1"  # мигрировала в памяти
+    store.add(make_annotation(quote="новая"))  # сохранение пишет id на диск
+    reloaded = AnnotationStore(path)
+    legacy = next(a for a in reloaded.all() if a.quote == "старая заметка")
+    assert legacy.book_id == "content-hash-1"
+
+
+def test_store_rejects_string_version(tmp_path):
+    path = tmp_path / "annotations.json"
+    path.write_text(
+        '{"version": "1", "annotations": [{"quote": "x", "chapter_index": 0}]}',
+        encoding="utf-8",
+    )
+    assert AnnotationStore(path).all() == []
+
+
 def test_export_markdown_color_labels_and_heading_escaping():
     annotations = [
         make_annotation(chapter_index=0, quote="строка", color="pink"),
