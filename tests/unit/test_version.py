@@ -74,3 +74,13 @@ def test_license_ref_matches_root_license():
     assert license_text.startswith("MIT + No Capture License (MITNC-1.1)")
     assert "SPDX-License-Identifier: LicenseRef-MITNC-1.1" in license_text
     assert "Copyright (c) 2026 AnfieldCorsair" in license_text
+
+
+def test_screenshot_script_guards_title_and_tag_versions():
+    # #17: скрипт скриншотов обязан падать, когда версия в заголовке окна
+    # или ближайший git-тег расходятся с версией в коде, а не снимать
+    # кадры с чужой версией.
+    script = (ROOT / "scripts" / "make_screenshots.py").read_text(encoding="utf-8")
+    assert "windowTitle()" in script
+    assert "_tag_mismatch" in script
+    assert "__version__" in script

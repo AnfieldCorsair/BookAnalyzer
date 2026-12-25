@@ -188,7 +188,9 @@ def test_continuous_lazy_build_20mb_txt_is_fast(qtbot, config, tmp_path):
     started = perf_counter()
     reader.continuous_mode_button.click()
     build_elapsed = perf_counter() - started
-    assert build_elapsed < 5.0
+    # Порог CI-регрессии #17: целиком собранная лента строилась ~12 с;
+    # ленивая — доли секунды локально, порог с запасом под медленные раннеры.
+    assert build_elapsed < 3.0, f"лента 20 МБ строилась {build_elapsed:.2f} с (порог 3 с)"
 
     document = reader.text_area.document()
     assert document.characterCount() < 1_000_000  # не вся книга в документе

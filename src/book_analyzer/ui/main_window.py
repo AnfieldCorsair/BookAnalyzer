@@ -225,6 +225,13 @@ class MainWindow(QMainWindow):
         self.reading_stats_button.setToolTip("Минуты чтения по дням, серии и книги")
         self.reading_stats_button.clicked.connect(self.open_reading_stats)
         library_controls.addWidget(self.reading_stats_button)
+        self.library_reseed_button = QPushButton("Из недавних")
+        self.library_reseed_button.setObjectName("libraryReseedButton")
+        self.library_reseed_button.setToolTip(
+            "Добавить в библиотеку книги из недавних, которых там ещё нет"
+        )
+        self.library_reseed_button.clicked.connect(self._on_reseed_library)
+        library_controls.addWidget(self.library_reseed_button)
         library_layout.addLayout(library_controls)
 
         self.recent_books_list = QListWidget()
@@ -417,21 +424,25 @@ class MainWindow(QMainWindow):
 
     # --- Библиотека ------------------------------------------------------------
 
-    def _seed_library_from_recent(self) -> None:
-        """Один раз перенести недавние книги (``recent_books``) в библиотеку.
+    def _seed_library_from_recent(self, *, force: bool = False) -> int:
+        """Перенести недавние книги (``recent_books``) в библиотеку.
 
-        Работает только при пустом сторе; книги читаются подробно
+        Автоматически — один раз и только при пустом сторе. Вручную
+        (``force=True``, кнопка «Из недавних») — дополнить библиотеку
+        книгами из недавних, которых там ещё нет (по ``book_id``/пути),
+        существующие карточки не трогая. Книги читаются подробно
         (метаданные + обложка из того же чтения), отсутствующие файлы
         пропускаются. Порядок недавних сохраняется штампами открытия.
+        Возвращает число добавленных книг.
         """
-        if self._library_seeded:
-            return
+        if self._library_seeded and not force:
+            return 0
         self._library_seeded = True
-        if self._library.list_books():
-            return
+        if self._library.list_books() and not force:
+            return 0
         recent = self._config.get("recent_books")
         if not isinstance(recent, list):
-            return
+            return 0
         keyword = str(self._config.get("keyword") or "глава")
         base = datetime.now(timezone.utc)
         seeded = 0
@@ -457,6 +468,11 @@ class MainWindow(QMainWindow):
             except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует остальных
                 logger.warning("Не удалось сидировать книгу %s в библиотеку: %s", path, exc)
                 continue
+            if force and (
+                (loaded.book_id and self._library.get(loaded.book_id))
+                or self._library.find_by_path(path) is not None
+            ):
+                continue  # уже в библиотеке: карточку не обновляем и не дублируем
             chapters_count = (
                 len(loaded.chapters)
                 if loaded.chapters
@@ -479,6 +495,15 @@ class MainWindow(QMainWindow):
             changed = True
         if changed:
             self._library.save()
+        return seeded
+
+    def _on_reseed_library(self) -> None:
+        """Ручное пересидирование: дополнить библиотеку книгами из недавних."""
+        added = self._seed_library_from_recent(force=True)
+        self._refresh_recent_books()
+        self.statusBar().showMessage(
+            f"В библиотеку добавлено книг из недавних: {added}", 5000
+        )
 
     def _upsert_library_book(
         self,
