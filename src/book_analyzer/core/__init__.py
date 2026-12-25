@@ -20,6 +20,14 @@ from .analysis import (
     water_level,
     water_percentage,
 )
+from .annotations import (
+    HIGHLIGHT_COLORS,
+    Annotation,
+    create_anchor,
+    export_markdown,
+    resolve_anchor,
+    sort_annotations,
+)
 from .chapters import (
     chapters_containing,
     clamp_chapter_index,
@@ -43,9 +51,11 @@ from .text_io import decode_book_bytes, read_book
 
 __all__ = [
     "DOUBLE_SPACE_LABEL",
+    "HIGHLIGHT_COLORS",
     "MISSING_SPACE_LABEL",
     "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
+    "Annotation",
     "BookStats",
     "Chapter",
     "DialogueBalance",
@@ -59,8 +69,10 @@ __all__ = [
     "chapters_containing",
     "clamp_chapter_index",
     "count_mentions",
+    "create_anchor",
     "decode_book_bytes",
     "dialogue_balance",
+    "export_markdown",
     "find_occurrences",
     "find_repetitions",
     "format_int",
@@ -69,7 +81,9 @@ __all__ = [
     "parse_names",
     "proofread",
     "read_book",
+    "resolve_anchor",
     "sentence_preview",
+    "sort_annotations",
     "split_chapters",
     "top_words",
     "water_level",

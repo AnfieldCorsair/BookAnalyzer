@@ -78,6 +78,25 @@ def main() -> int:
             reader.typography_button.setChecked(True)
             grab(reader, "reader-typography.png")
             reader.typography_button.setChecked(False)
+            # Выделение с заметкой + панель заметок.
+            from PySide6.QtGui import QTextCursor
+
+            found = reader.text_area.document().find(
+                "Химик", QTextCursor(reader.text_area.document())
+            )
+            if not found.isNull():
+                reader.text_area.setTextCursor(found)
+                reader.create_annotation_from_selection(
+                    color="green", note="Пример заметки к слову «Химик»."
+                )
+                # Свернуть выделение, чтобы был виден именно цвет аннотации.
+                collapsed = QTextCursor(found)
+                collapsed.setPosition(found.position())
+                reader.text_area.setTextCursor(collapsed)
+                reader.text_area.setExtraSelections([])  # убрать жёлтый поиск
+            reader.annotations_button.setChecked(True)
+            grab(reader, "reader-annotations.png")
+            reader.annotations_button.setChecked(False)
             # Непрерывный режим: все главы одной лентой.
             reader.continuous_mode_button.click()
             reader.load_chapter(1)

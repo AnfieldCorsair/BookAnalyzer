@@ -130,6 +130,11 @@ class ConfigManager:
         """Папка пользовательских шрифтов рядом с ``config.json``."""
         return self.path.parent / "fonts"
 
+    @property
+    def annotations_path(self) -> Path:
+        """Файл заметок рядом с ``config.json`` (см. annotations_store)."""
+        return self.path.parent / "annotations.json"
+
     def load_config(self) -> None:
         if self.path.exists():
             try:

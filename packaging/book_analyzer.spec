@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).parent  # SPECPATH — каталог packaging/, корень — уровнем выше
 SRC = ROOT / "src"
+FONTS_DIR = SRC / "book_analyzer" / "assets" / "fonts"
 ICON_WINDOWS = ROOT / "packaging" / "icon.ico"
 ICON_OTHER = ROOT / "packaging" / "icon.png"
 VERSION_INFO = ROOT / "packaging" / "version_info.txt"

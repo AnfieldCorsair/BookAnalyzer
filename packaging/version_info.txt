@@ -1,9 +1,9 @@
 # Версионный ресурс Windows exe (PyInstaller).
-# FileVersion — четверка чисел (1.0.0.1), ProductVersion — PEP 440 (1.0.0a1).
+# FileVersion — четверка чисел (1.0.0.2), ProductVersion — PEP 440 (1.0.0a2).
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 1),
-    prodvers=(1, 0, 0, 1),
+    filevers=(1, 0, 0, 2),
+    prodvers=(1, 0, 0, 2),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,7 +18,7 @@ VSVersionInfo(
         '040904B0',
         [StringStruct('CompanyName', 'AnfieldCorsair'),
         StringStruct('FileDescription', 'BookAnalyzer — чтение и анализ текстов'),
-        StringStruct('FileVersion', '1.0.0.1'),
+        StringStruct('FileVersion', '1.0.0.2'),
         StringStruct('InternalName', 'BookAnalyzer'),
         StringStruct('LegalCopyright', 'Copyright (c) 2026 AnfieldCorsair'),
         StringStruct('OriginalFilename', 'BookAnalyzer.exe'),
