@@ -264,8 +264,14 @@ def test_search_folder_recursive_truncation_and_size(tmp_path):
     assert sum(capped.file_counts.values()) == 12  # счётчики точны и при обрезке
 
     oversized = search_folder(folder, "сигнал", max_file_size=10)
-    assert oversized.files_searched == 0 and oversized.hits == ()
-    assert any("слишком большой" in msg for _, msg in oversized.errors)
+    # #23: текстовые крупнее лимита ищутся потоково, zip-форматы — в ошибки.
+    streamed = {path.rsplit("/", 1)[-1] for path in oversized.file_counts}
+    assert {"a.txt", "b.md", "c.html", "inner.txt"} <= streamed
+    # Потоковый HTML ищется по сырому markup: совпадение в <script> тоже видно.
+    assert oversized.total_matches == 2 + 1 + 2 + 1  # без docx/odt/rtf/epub/fb2
+    assert oversized.files_searched == 4
+    too_big = {path.rsplit("/", 1)[-1] for path, msg in oversized.errors if "слишком большой" in msg}
+    assert {"d.docx", "e.odt", "f.rtf", "book.epub", "book.fb2"} <= too_big
 
 
 def test_extract_markdown_chapters_by_headings():
@@ -473,3 +479,176 @@ def test_whole_word_boundaries_hyphens_apostrophes_unicode():
 
     # Без whole_word подстрока ищется как раньше.
     assert len(search_in_text("подслово", "слово")) == 1
+
+
+# --- #23: потоковый поиск, отмена, таблицы/картинки, безопасный обход --------
+
+
+def test_stream_search_match_straddling_chunk_boundary(tmp_path):
+    from book_analyzer.core import search_folder
+    from book_analyzer.core.search import _STREAM_CHUNK_BYTES
+
+    # «сигнал» начинается за 3 байта до стыка чанков и продолжается дальше.
+    head = b"a" * (_STREAM_CHUNK_BYTES - 3)
+    body = head + "сигнал".encode() + b"b" * 1000 + b"\n"
+    target = tmp_path / "straddle.txt"
+    target.write_bytes(body)
+    result = search_folder(tmp_path, "сигнал", max_file_size=1024)
+    assert result.total_matches == 1  # ровно один: без потерь и дублей
+    assert result.hits[0].offset == _STREAM_CHUNK_BYTES - 3
+
+
+def test_stream_search_whole_word_at_boundary(tmp_path):
+    from book_analyzer.core import search_folder
+    from book_analyzer.core.search import _STREAM_CHUNK_BYTES
+
+    # Слово целиком перед стыком: предыдущий символ (пробел) — в прошлом чанке.
+    prefix = ("сигнал " + "x" * 100 + "\n").encode("utf-8")
+    filler_len = _STREAM_CHUNK_BYTES - len(prefix) - 2  # «си» второго — в новом чанке
+    body = prefix + b"y" * filler_len + " сигнал ".encode() + b"z" * 500
+    (tmp_path / "bw.txt").write_bytes(body)
+    whole = search_folder(tmp_path, "сигнал", whole_word=True, max_file_size=1024)
+    assert whole.total_matches == 2
+    # Заблокированное буквой слово на стыке не находится.
+    blocked = prefix + b"y" * filler_len + "xсигнал ".encode() + b"z" * 500
+    (tmp_path / "bw.txt").write_bytes(blocked)
+    whole_blocked = search_folder(tmp_path, "сигнал", whole_word=True, max_file_size=1024)
+    assert whole_blocked.total_matches == 1
+
+
+def test_stream_search_cp1251_and_exact_count(tmp_path):
+    from book_analyzer.core import search_folder
+
+    text = "строка текста без совпадений\n" * 200 + "СИГНАЛ капсом\n" * 3
+    (tmp_path / "cp.txt").write_bytes(text.encode("cp1251"))
+    result = search_folder(tmp_path, "сигнал", max_file_size=10)
+    assert result.total_matches == 3
+    assert result.files_searched == 1
+
+
+def test_search_folder_stream_events_and_cancel(tmp_path):
+    from book_analyzer.core import FolderFileResult, FolderSearchResult, search_folder_stream
+
+    for index in range(4):
+        (tmp_path / f"f{index}.txt").write_text("сигнал\n", encoding="utf-8")
+
+    events = list(search_folder_stream(tmp_path, "сигнал"))
+    file_events = [e for e in events if isinstance(e, FolderFileResult)]
+    final = events[-1]
+    assert isinstance(final, FolderSearchResult)
+    assert len(file_events) == 4
+    assert all(e.count == 1 and e.searched and not e.error for e in file_events)
+    assert final.total_matches == 4 and not final.cancelled
+
+    # Отмена после второго файла: частичный итог с cancelled=True.
+    state = {"checks": 0}
+
+    def cancel_after_two():
+        state["checks"] += 1
+        return state["checks"] > 4  # между файлами проверка дважды на файл
+
+    events = list(search_folder_stream(tmp_path, "сигнал", cancel_check=cancel_after_two))
+    final = events[-1]
+    assert isinstance(final, FolderSearchResult)
+    assert final.cancelled is True
+    assert final.total_matches < 4
+    assert sum(
+        e.count for e in events if isinstance(e, FolderFileResult)
+    ) == final.total_matches
+
+
+def test_iter_searchable_files_skips_hidden_and_symlink_loops(tmp_path):
+    import os
+
+    from book_analyzer.core import iter_searchable_files
+
+    (tmp_path / "visible.txt").write_text("сигнал", encoding="utf-8")
+    hidden_dir = tmp_path / ".git"
+    hidden_dir.mkdir()
+    (hidden_dir / "secret.txt").write_text("сигнал", encoding="utf-8")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "inner.txt").write_text("сигнал", encoding="utf-8")
+    try:
+        os.symlink(tmp_path, sub / "loop")
+        os.symlink(sub, tmp_path / "linkdir")
+    except (OSError, NotImplementedError):
+        pass  # без симлинков — только проверка скрытых папок
+
+    names = {p.name for p in iter_searchable_files(tmp_path)}
+    assert names == {"visible.txt", "inner.txt"}
+    # Глубина ограничена: с max_depth=0 вложенного нет.
+    shallow = {p.name for p in iter_searchable_files(tmp_path, max_depth=0)}
+    assert shallow == {"visible.txt"}
+
+
+def test_docx_tables_and_image_marker():
+    body = (
+        '<?xml version="1.0"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body>"
+        "<w:p><w:r><w:t>До таблицы</w:t></w:r></w:p>"
+        "<w:tbl>"
+        "<w:tr>"
+        "<w:tc><w:p><w:r><w:t>Имя</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Значение</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:p><w:r><w:t>сигнал</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "</w:tbl>"
+        "<w:p><w:r><w:drawing/></w:r></w:p>"
+        "<w:p><w:r><w:t>После таблицы</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+    )
+    doc = extract_document(
+        _zip_bytes({"word/document.xml": body}), "doc.docx"
+    )
+    lines = doc.text.splitlines()
+    assert lines[0] == "До таблицы"
+    assert "Имя | Значение" in lines  # строка таблицы — одна строка, как FB2
+    assert "сигнал | 42" in lines
+    assert "[изображение]" in lines  # маркер вместо молчаливой дыры
+    assert lines[-1] == "После таблицы"
+    assert doc.text.count("сигнал") == 1  # ячейка не дублируется абзацем
+
+
+def test_odt_tables_and_image_marker():
+    xml = (
+        '<?xml version="1.0"?>'
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">'
+        "<office:body><office:text>"
+        "<text:p>Введение</text:p>"
+        "<table:table>"
+        "<table:table-row>"
+        "<table:table-cell><text:p>Колонка</text:p></table:table-cell>"
+        "<table:table-cell><text:p>сигнал</text:p></table:table-cell>"
+        "</table:table-row>"
+        "</table:table>"
+        '<text:p><draw:frame><draw:image/></draw:frame></text:p>'
+        "<text:p>Заключение</text:p>"
+        "</office:text></office:body></office:document-content>"
+    )
+    doc = extract_document(_zip_bytes({"content.xml": xml}), "doc.odt")
+    lines = doc.text.splitlines()
+    assert lines[0] == "Введение"
+    assert "Колонка | сигнал" in lines
+    assert "[изображение]" in lines
+    assert lines[-1] == "Заключение"
+    assert doc.text.count("сигнал") == 1
+
+
+def test_rtf_picture_marker():
+    rtf = (
+        r"{\rtf1\ansi\ansicpg1251 "
+        r"{\pict\pngblip\picwgoal100\pichgoal100 89504e47} "
+        r"Text after picture\par}"
+    )
+    doc = extract_document(rtf.encode("ascii"), "doc.rtf")
+    assert "[изображение]" in doc.text.splitlines()
+    assert "Text after picture" in doc.text
+    assert "89504e47" not in doc.text  # hex-данные картинки не текст

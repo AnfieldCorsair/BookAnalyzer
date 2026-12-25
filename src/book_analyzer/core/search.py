@@ -22,27 +22,33 @@ from .chapters import split_chapters
 from .extract import (
     ExtractedDocument,
     ExtractError,
+    classify_text_name,
     extract_document_from_path,
     iter_searchable_files,
 )
 from .models import Chapter
+from .text_io import detect_encoding
 
 __all__ = [
     "DEFAULT_MAX_HITS",
     "MAX_FOLDER_FILE_SIZE",
     "BookSearchHit",
+    "FolderFileResult",
     "FolderSearchResult",
     "SearchHit",
     "TextMatch",
     "chapter_spans",
     "count_in_book",
     "search_folder",
+    "search_folder_stream",
     "search_in_book",
     "search_in_document",
     "search_in_text",
 ]
 
-MAX_FOLDER_FILE_SIZE = 64 * 1024 * 1024  # крупнее — пропуск с записью в ошибки
+# Файлы крупнее лимита: текстовые форматы ищутся потоково по кускам (#23),
+# прочие (zip-контейнеры) — как раньше, записью в ошибки.
+MAX_FOLDER_FILE_SIZE = 64 * 1024 * 1024
 DEFAULT_MAX_HITS = 2000  # потолок материализованных совпадений папкового поиска
 
 
@@ -91,10 +97,22 @@ class FolderSearchResult:
     file_counts: dict[str, int] = field(default_factory=dict)  # путь -> совпадений
     errors: tuple[tuple[str, str], ...] = ()  # (путь, причина пропуска)
     truncated: bool = False  # хиты обрезаны потолком max_hits
+    cancelled: bool = False  # проход остановлен отменой (cancel_check)
 
     @property
     def files_with_matches(self) -> int:
         return len(self.file_counts)
+
+
+@dataclass(frozen=True)
+class FolderFileResult:
+    """Промежуточный итог по одному файлу потокового поиска (см. ``search_folder_stream``)."""
+
+    file_path: str
+    hits: tuple[SearchHit, ...] = ()
+    count: int = 0  # точное число совпадений в файле (при отмене — частичное)
+    error: str = ""  # причина пропуска; пусто — файл успешно прочитан
+    searched: bool = True  # файл успешно извлечён/прочитан потоково
 
 
 def _compile_pattern(query: str, *, case_sensitive: bool, whole_word: bool) -> re.Pattern:
@@ -316,6 +334,191 @@ def _error_text(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
+# ---------------------------------------------------------------------------
+# Потоковый поиск: по одному файлу за событие, большие тексты — по кускам (#23)
+# ---------------------------------------------------------------------------
+
+# RTF здесь нет: потоковый поиск идёт по сырому тексту, а кириллица в RTF
+# обычно экранирована как \uN — совпадения терялись бы.
+_STREAMABLE_FORMATS = frozenset({"txt", "md", "html"})
+_STREAM_CHUNK_BYTES = 256 * 1024
+
+
+def _stream_file_hits(
+    path: Path,
+    file_path: str,
+    fmt: str,
+    pattern: re.Pattern,
+    query_len: int,
+    context: int,
+    cap: int,
+    cancel_check=None,
+) -> tuple[list[SearchHit], int]:
+    """Совпадения большого текстового файла без загрузки целиком в память.
+
+    Файл читается кусками и декодируется инкрементально (кодировка — по
+    пробному куску). Окна перекрываются хвостом длиннее любого совпадения,
+    поэтому совпадения и границы целого слова на стыках кусков не теряются
+    и не двоятся; счётчик точен до конца файла (при отмене — частичный).
+    Привязки к главам у потокового файла нет (``chapter_title`` пуст).
+    """
+    import codecs
+
+    overlap = context * 2 + query_len + 16
+    holdback = query_len + context
+    hits: list[SearchHit] = []
+    total = 0
+    tail = ""
+    base = 0  # глобальный сдвиг начала tail
+    emitted_until = 0  # совпадения со стартом левее уже посчитаны
+    line_base = 0  # число "\n" до tail
+    decoder = None
+    with path.open("rb") as stream:
+        while True:
+            raw = stream.read(_STREAM_CHUNK_BYTES)
+            done = not raw
+            if decoder is None:
+                # Проба без последних байтов: полный чанк может обрываться
+                # посреди многобайтового символа, и детектор тогда ошибается.
+                # (Короткий финальный чанк не обрывается — проба целиком.)
+                sample = (
+                    raw[:-32] if len(raw) >= _STREAM_CHUNK_BYTES else raw
+                )
+                encoding = detect_encoding(sample) if raw else "utf-8"
+                decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+            chunk = decoder.decode(raw, final=done)
+            if "\x00" in chunk and not tail:
+                raise ExtractError("похоже на бинарный файл, а не на текст")
+            window = tail + chunk
+            if not window:
+                break
+            limit_end = len(window) if done else max(0, len(window) - holdback)
+            for match in pattern.finditer(window):
+                start = base + match.start()
+                if start < emitted_until or match.start() >= limit_end:
+                    continue
+                total += 1
+                if len(hits) < cap:
+                    hits.append(
+                        SearchHit(
+                            file_path=file_path,
+                            format=fmt,
+                            offset=start,
+                            line_no=line_base
+                            + window.count("\n", 0, match.start())
+                            + 1,
+                            chapter_index=None,
+                            chapter_title="",
+                            snippet=_make_snippet(
+                                window, match.start(), match.end(), context
+                            ),
+                            matched=match.group(),
+                        )
+                    )
+            if done:
+                break
+            if cancel_check is not None and cancel_check():
+                break
+            cut = len(window) - overlap
+            if cut <= 0:
+                tail = window  # окно ещё короче перекрытия — копим дальше
+                continue
+            emitted_until = base + limit_end
+            line_base += window[:cut].count("\n")
+            base += cut
+            tail = window[cut:]
+    return hits, total
+
+
+def search_folder_stream(
+    folder: str | Path,
+    query: str,
+    *,
+    recursive: bool = True,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    context: int = 80,
+    max_hits: int = DEFAULT_MAX_HITS,
+    max_file_size: int = MAX_FOLDER_FILE_SIZE,
+    chapter_keyword: str = "глава",
+    cancel_check=None,
+):
+    """Потоковый поиск по папке: событие на файл + итоговый результат в конце.
+
+    Генерирует ``FolderFileResult`` по каждому файлу (частичные результаты
+    UI показывает по мере готовности) и завершается ``FolderSearchResult``.
+    Файлы крупнее ``max_file_size``: текстовые форматы (txt/md/html)
+    ищутся потоково по кускам, остальные — записью в ``errors``.
+    ``cancel_check`` (если задан) опрашивается между файлами и кусками:
+    ``True`` останавливает проход, итог помечается ``cancelled``.
+    """
+    pattern = _compile_pattern(
+        query, case_sensitive=case_sensitive, whole_word=whole_word
+    )
+    hits: list[SearchHit] = []
+    file_counts: dict[str, int] = {}
+    errors: list[tuple[str, str]] = []
+    files_searched = 0
+    total_matches = 0
+    cancelled = False
+    for path in iter_searchable_files(folder, recursive=recursive):
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            break
+        path_str = str(path)
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            errors.append((path_str, _error_text(exc)))
+            yield FolderFileResult(path_str, error=errors[-1][1], searched=False)
+            continue
+        fmt = classify_text_name(path.name) or "txt"
+        room = max(0, max_hits - len(hits))
+        try:
+            if size > max_file_size and fmt not in _STREAMABLE_FORMATS:
+                raise ExtractError("файл слишком большой для поиска")
+            if size > max_file_size:
+                file_hits, found = _stream_file_hits(
+                    path,
+                    path_str,
+                    fmt,
+                    pattern,
+                    len(query),
+                    context,
+                    room,
+                    cancel_check,
+                )
+            else:
+                doc = extract_document_from_path(path)
+                file_hits, found = _document_hits(
+                    doc, path_str, pattern, context, room, chapter_keyword
+                )
+        except (ExtractError, OSError, RuntimeError, ValueError) as exc:
+            errors.append((path_str, _error_text(exc)))
+            yield FolderFileResult(path_str, error=errors[-1][1], searched=False)
+            continue
+        files_searched += 1
+        if found:
+            file_counts[path_str] = found
+        hits.extend(file_hits)
+        total_matches += found
+        yield FolderFileResult(
+            path_str, hits=tuple(file_hits), count=found, searched=True
+        )
+        if cancel_check is not None and cancel_check():
+            cancelled = True
+            break
+    yield FolderSearchResult(
+        hits=tuple(hits),
+        total_matches=total_matches,
+        files_searched=files_searched,
+        file_counts=file_counts,
+        errors=tuple(errors),
+        truncated=total_matches > len(hits),
+        cancelled=cancelled,
+    )
+
+
 def search_folder(
     folder: str | Path,
     query: str,
@@ -327,50 +530,29 @@ def search_folder(
     max_hits: int = DEFAULT_MAX_HITS,
     max_file_size: int = MAX_FOLDER_FILE_SIZE,
     chapter_keyword: str = "глава",
+    cancel_check=None,
 ) -> FolderSearchResult:
-    """Поиск по всем текстовым файлам папки.
+    """Поиск по всем текстовым файлам папки (синхронная обёртка потока).
 
-    Файлы крупнее ``max_file_size``, бинарные и битые не роняют поиск:
-    они попадают в ``errors`` с причиной. ``total_matches`` и
-    ``file_counts`` точны даже при обрезанных ``hits``.
+    Бинарные и битые файлы не роняют поиск: они попадают в ``errors`` с
+    причиной. ``total_matches`` и ``file_counts`` точны даже при обрезанных
+    ``hits``. Реализация — ``search_folder_stream`` (#23).
     """
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
-    hits: list[SearchHit] = []
-    file_counts: dict[str, int] = {}
-    errors: list[tuple[str, str]] = []
-    files_searched = 0
-    total_matches = 0
-    for path in iter_searchable_files(folder, recursive=recursive):
-        path_str = str(path)
-        try:
-            size = path.stat().st_size
-        except OSError as exc:
-            errors.append((path_str, _error_text(exc)))
-            continue
-        if size > max_file_size:
-            errors.append((path_str, "файл слишком большой для поиска"))
-            continue
-        try:
-            doc = extract_document_from_path(path)
-            room = max(0, max_hits - len(hits))
-            file_hits, found = _document_hits(
-                doc, path_str, pattern, context, room, chapter_keyword
-            )
-        except (ExtractError, OSError, RuntimeError, ValueError) as exc:
-            errors.append((path_str, _error_text(exc)))
-            continue
-        files_searched += 1
-        if found:
-            file_counts[path_str] = found
-        hits.extend(file_hits)
-        total_matches += found
-    return FolderSearchResult(
-        hits=tuple(hits),
-        total_matches=total_matches,
-        files_searched=files_searched,
-        file_counts=file_counts,
-        errors=tuple(errors),
-        truncated=total_matches > len(hits),
-    )
+    result: FolderSearchResult | None = None
+    for event in search_folder_stream(
+        folder,
+        query,
+        recursive=recursive,
+        case_sensitive=case_sensitive,
+        whole_word=whole_word,
+        context=context,
+        max_hits=max_hits,
+        max_file_size=max_file_size,
+        chapter_keyword=chapter_keyword,
+        cancel_check=cancel_check,
+    ):
+        if isinstance(event, FolderSearchResult):
+            result = event
+    if result is None:  # генератор всегда завершается итогом
+        raise RuntimeError("search_folder_stream не дал итогового результата")
+    return result

@@ -93,20 +93,51 @@ def is_supported_text_name(name: str) -> bool:
     return classify_text_name(name) is not None
 
 
-def iter_searchable_files(folder: str | Path, *, recursive: bool = True) -> list[Path]:
+def iter_searchable_files(
+    folder: str | Path, *, recursive: bool = True, max_depth: int = 32
+) -> list[Path]:
     """Все поддерживаемые поиском файлы папки (по возрастанию пути).
 
     В отличие от ``library.iter_book_files`` включает не только книги,
     но и .md/.html/.docx/.odt/.rtf: поиск по папке — по всем текстам.
+
+    Обход защищён от ловушек файловой системы (#23): скрытые папки
+    (имя с точки) пропускаются, глубина ограничена ``max_depth``,
+    уже посещённые каталоги (по разрешённому пути) повторно не
+    обходятся — циклы симлинков не зацикливают поиск.
     """
     root = Path(folder)
     if not root.is_dir():
         return []
-    candidates = root.rglob("*") if recursive else root.glob("*")
-    return sorted(
-        (p for p in candidates if p.is_file() and is_supported_text_name(p.name)),
-        key=lambda p: str(p).casefold(),
-    )
+    found: list[Path] = []
+    try:
+        visited = {root.resolve()}
+    except OSError:
+        visited = set()
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        current, depth = stack.pop()
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                if not recursive or entry.name.startswith("."):
+                    continue
+                if depth + 1 > max_depth:
+                    continue
+                try:
+                    resolved = entry.resolve()
+                except OSError:
+                    continue
+                if resolved in visited:
+                    continue
+                visited.add(resolved)
+                stack.append((entry, depth + 1))
+            elif entry.is_file() and is_supported_text_name(entry.name):
+                found.append(entry)
+    return sorted(found, key=lambda p: str(p).casefold())
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +271,10 @@ def _walk_word_text(elem: ElementTree.Element, parts: list[str], skip: set[str])
     if name in ("br", "cr", "line-break"):
         parts.append("\n")
         return
+    if name in ("drawing", "pict", "frame", "image"):
+        # Картинка: явный маркер, как в EPUB/FB2, — без молчаливых дыр (#23).
+        parts.append(" [изображение] ")
+        return
     if name == "s":  # ODF: сжат пробельный повтор
         parts.append(" ")
         return
@@ -270,6 +305,43 @@ def _word_part_paragraphs(raw: bytes, skip: set[str]) -> list[str]:
         for text in [_paragraph_text(elem, skip)]
         if text
     ]
+
+
+def _docx_body_lines(
+    elem: ElementTree.Element, skip: set[str], out: list[str]
+) -> None:
+    """Строки тела DOCX в порядке документа: абзацы и строки таблиц (#23).
+
+    Таблица (``w:tbl``) сворачивается в строки «ячейка | ячейка» — как во
+    FB2; абзацы внутри ячеек друг от друга не отделяются построчно.
+    """
+    name = _localname(elem.tag)
+    if name == "tbl":
+        for row in elem.iter():
+            if _localname(row.tag) != "tr":
+                continue
+            cells: list[str] = []
+            for cell in row:
+                if _localname(cell.tag) != "tc":
+                    continue
+                texts = [
+                    text
+                    for paragraph in cell.iter()
+                    if _localname(paragraph.tag) == "p"
+                    for text in [_paragraph_text(paragraph, skip)]
+                    if text
+                ]
+                cells.append(" ".join(texts))
+            if any(cells):
+                out.append(" | ".join(cells))
+        return
+    if name == "p":
+        text = _paragraph_text(elem, skip)
+        if text:
+            out.append(text)
+        return
+    for child in elem:
+        _docx_body_lines(child, skip, out)
 
 
 def _docx_to_text(data: bytes) -> str:
@@ -304,16 +376,62 @@ def _docx_to_text(data: bytes) -> str:
         root = ElementTree.fromstring(raw)
     except ElementTree.ParseError as exc:
         raise ExtractError(f"DOCX: битый document.xml: {exc}") from exc
-    paragraphs = [
-        text
-        for elem in root.iter()
-        if _localname(elem.tag) == "p"
-        for text in [_paragraph_text(elem, skip)]
-        if text
-    ]
+    paragraphs: list[str] = []
+    _docx_body_lines(root, skip, paragraphs)
     for extra in extra_raws:
         paragraphs.extend(_word_part_paragraphs(extra, skip))
     return "\n".join(paragraphs)
+
+
+def _odt_table_rows(table: ElementTree.Element, skip: set[str]) -> list[str]:
+    """Строки таблицы ODT: «ячейка | ячейка» (вложенные таблицы пропускаем)."""
+    rows: list[str] = []
+
+    def walk(elem: ElementTree.Element) -> None:
+        for child in elem:
+            name = _localname(child.tag)
+            if name == "table":
+                continue  # вложенная таблица не разворачивается дважды
+            if name == "table-row":
+                cells: list[str] = []
+                for cell in child:
+                    if _localname(cell.tag) != "table-cell":
+                        continue
+                    texts = [
+                        text
+                        for paragraph in cell.iter()
+                        if _localname(paragraph.tag) in ("p", "h")
+                        for text in [_paragraph_text(paragraph, skip)]
+                        if text
+                    ]
+                    cells.append(" ".join(texts))
+                if any(cells):
+                    rows.append(" | ".join(cells))
+                continue
+            walk(child)
+
+    walk(table)
+    return rows
+
+
+def _odt_body_lines(
+    elem: ElementTree.Element,
+    skip: set[str],
+    inside_notes: set[int],
+    out: list[str],
+) -> None:
+    """Строки тела ODT в порядке документа: абзацы/заголовки и таблицы (#23)."""
+    name = _localname(elem.tag)
+    if name == "table":
+        out.extend(_odt_table_rows(elem, skip))
+        return
+    if name in ("p", "h") and id(elem) not in inside_notes:
+        text = _paragraph_text(elem, skip)
+        if text:
+            out.append(text)
+        return
+    for child in elem:
+        _odt_body_lines(child, skip, inside_notes, out)
 
 
 def _odt_to_text(data: bytes) -> str:
@@ -332,13 +450,8 @@ def _odt_to_text(data: bytes) -> str:
     notes = [elem for elem in root.iter() if _localname(elem.tag) == "note"]
     # Элементы внутри сносок основным проходом не собираем (придут строками ниже).
     inside_notes = {id(elem) for note in notes for elem in note.iter()}
-    paragraphs = [
-        text
-        for elem in root.iter()
-        if _localname(elem.tag) in ("p", "h") and id(elem) not in inside_notes
-        for text in [_paragraph_text(elem, skip)]
-        if text
-    ]
+    paragraphs: list[str] = []
+    _odt_body_lines(root, skip, inside_notes, paragraphs)
     # Сноски: тела note (без note-citation) — отдельными строками в конце (#21).
     for note in notes:
         note_texts = [
@@ -375,6 +488,11 @@ def _rtf_codec(codepage: int | None) -> str:
     return name
 
 
+def _rtf_group_is_picture(raw: str, pos: int) -> bool:
+    """Группа-картинка: ``{\\pict ...}`` или ``{\\*\\shppict ...}``."""
+    return bool(re.match(r"\\(\*\\shppict\b|pict\b)", raw[pos : pos + 24]))
+
+
 def _rtf_group_is_destination(raw: str, pos: int) -> bool:
     """Группа ``{...}`` служебная, если начинается с ``\\*`` или известного назначения."""
     if raw[pos : pos + 2] == "\\*":
@@ -394,6 +512,10 @@ def rtf_to_text(data: bytes) -> str:
     while i < n:
         ch = raw[i]
         if ch == "{":
+            if not skip_stack[-1] and _rtf_group_is_picture(raw, i + 1):
+                # Картинка не читается текстом — явный маркер вместо дыры (#23);
+                # содержимое группы по-прежнему служебное и пропускается.
+                out.append("\n[изображение]\n")
             skip_stack.append(
                 skip_stack[-1] or _rtf_group_is_destination(raw, i + 1)
             )
