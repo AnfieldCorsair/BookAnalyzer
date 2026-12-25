@@ -60,6 +60,7 @@ from book_analyzer.core import (
 )
 from book_analyzer.core.library import utc_now_iso
 from book_analyzer.library_store import LibraryStore
+from book_analyzer.reading_store import ReadingStore
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ from book_analyzer.ui.analytics_window import AnalyticsWindow
 from book_analyzer.ui.folder_search_window import FolderSearchWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
+from book_analyzer.ui.reading_stats_window import ReadingStatsWindow
 from book_analyzer.ui.settings_dialog import SettingsDialog
 from book_analyzer.ui.theme import get_stylesheet
 
@@ -87,9 +89,11 @@ class MainWindow(QMainWindow):
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
         self._folder_search_window: FolderSearchWindow | None = None
+        self._reading_stats_window: ReadingStatsWindow | None = None
         # Библиотека поверх недавних: метаданные по book_id + обложки;
         # старые recent_books/book_meta сидируются в стор один раз.
         self._library = LibraryStore(config.library_path, config.covers_dir)
+        self._reading_store = ReadingStore(config.reading_log_path)
         self._library_seeded = False
         self._cover_pixmaps: dict[str, QPixmap | None] = {}
         # Кэш закрытой аналитики для той же книги: вкладки уже посчитаны,
@@ -183,6 +187,11 @@ class MainWindow(QMainWindow):
         )
         self.folder_search_button.clicked.connect(self.open_folder_search)
         library_controls.addWidget(self.folder_search_button)
+        self.reading_stats_button = QPushButton("Статистика чтения")
+        self.reading_stats_button.setObjectName("readingStatsButton")
+        self.reading_stats_button.setToolTip("Минуты чтения по дням, серии и книги")
+        self.reading_stats_button.clicked.connect(self.open_reading_stats)
+        library_controls.addWidget(self.reading_stats_button)
         library_layout.addLayout(library_controls)
 
         self.recent_books_list = QListWidget()
@@ -984,6 +993,37 @@ class MainWindow(QMainWindow):
         if target is not None:
             reader.jump_to_search_hit(target)
 
+    def open_reading_stats(self) -> ReadingStatsWindow:
+        """Показать страницу статистики чтения (данные журнала — на момент открытия)."""
+        window = self._reading_stats_window
+        if window is None:
+            window = ReadingStatsWindow(self)
+            window.back_requested.connect(self._show_home)
+            window.goal_changed.connect(self._save_reading_goal)
+            self._reading_stats_window = window
+        self._stack.addWidget(window)
+        raw_goal = self._config.get("reading_goal_minutes")
+        goal = 20 if raw_goal is None else int(raw_goal)
+        window.refresh(
+            self._reading_store.list_sessions(),
+            {record.book_id: record.title for record in self._library.list_books()},
+            goal_minutes=goal,
+        )
+        self._stack.setCurrentWidget(window)
+        return window
+
+    def _save_reading_goal(self, minutes: int) -> None:
+        self._config.set("reading_goal_minutes", int(minutes))
+
+    def _retire_reading_stats(self) -> None:
+        """Снять страницу статистики со стека, сохранив виджет."""
+        window = self._reading_stats_window
+        if window is None:
+            return
+        if self._stack.indexOf(window) >= 0:
+            self._stack.removeWidget(window)
+        window.hide()
+
     def _analytics_book_key(self) -> tuple:
         fingerprint = tuple(
             (c.chapter_id, c.title, len(c.content))
@@ -995,6 +1035,7 @@ class MainWindow(QMainWindow):
         # Возврат домой: закладка читалки уже сохранена (hideEvent) —
         # обновим прогресс недавних и видимость кнопки продолжения.
         self._retire_folder_search()
+        self._retire_reading_stats()
         self._refresh_recent_books()
         self._refresh_bookmark_button()
         self._stack.setCurrentWidget(self.home_page)
@@ -1006,6 +1047,7 @@ class MainWindow(QMainWindow):
     def _show_reader(self, reader: ReaderWindow) -> ReaderWindow:
         self._retire_analytics()
         self._retire_folder_search()
+        self._retire_reading_stats()
         self._dispose_reader()
         reader.back_requested.connect(self._show_home)
         self._reader_window = reader
@@ -1029,6 +1071,7 @@ class MainWindow(QMainWindow):
                 self._config,
                 self._filepath,
                 chapters=self._book_chapters,
+                reading_store=self._reading_store,
             )
         )
 
@@ -1053,6 +1096,7 @@ class MainWindow(QMainWindow):
                 chapter,
                 float(bookmark.get("yview", 0.0)),
                 chapters=self._book_chapters,
+                reading_store=self._reading_store,
             )
         )
 

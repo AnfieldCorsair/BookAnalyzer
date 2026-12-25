@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import logging
+import uuid
 from dataclasses import replace as dataclass_replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
@@ -56,18 +59,24 @@ from book_analyzer.core import (
     Annotation,
     BookSearchHit,
     Chapter,
+    ReadingSegment,
+    ReadingSession,
     book_id_for_path,
     chapter_spans,
     chapters_containing,
     create_anchor,
     export_markdown,
     format_reading_time,
+    parse_iso_datetime,
     resolve_anchor,
     search_in_book,
     split_chapters,
 )
+from book_analyzer.reading_store import ReadingStore
 from book_analyzer.ui.fonts import ensure_fonts_registered, font_families
 from book_analyzer.ui.theme import THEMES, get_stylesheet
+
+logger = logging.getLogger(__name__)
 
 
 def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
@@ -77,6 +86,18 @@ def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
     if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
         return forms[1]
     return forms[2]
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _iso_seconds_between(start: str, end: str) -> float:
+    start_dt = parse_iso_datetime(start)
+    end_dt = parse_iso_datetime(end)
+    if start_dt is None or end_dt is None:
+        return 0.0
+    return max(0.0, (end_dt - start_dt).total_seconds())
 
 
 # Цвета выделений по ключам доменной модели (core.annotations).
@@ -188,11 +209,13 @@ class ReaderWindow(QWidget):
         start_yview: float = 0.0,
         *,
         chapters: list[Chapter] | None = None,
+        reading_store: ReadingStore | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
         ensure_fonts_registered(config)
         self._filepath = filepath
+        self._reading_store = reading_store
         self._full_text = text
         self._keyword = str(config.get("keyword") or "глава")
         # EPUB приносит главы готовыми (по spine); .txt режется по keyword.
@@ -225,6 +248,19 @@ class ReaderWindow(QWidget):
         self._focus_mode = False
         self._chapter_words = [len(c.content.split()) for c in self._chapters]
         self._total_words = sum(self._chapter_words)
+        self._chapter_word_offsets: list[int] = []
+        _running_offset = 0
+        for _chapter_len in self._chapter_words:
+            self._chapter_word_offsets.append(_running_offset)
+            _running_offset += _chapter_len
+        # Журнал чтения: сегмент открывается в load_chapter, сессия пишется
+        # один раз при уходе со страницы (см. _finish_reading_session).
+        self._session_started_at = _now_iso()
+        self._session_segments: list[ReadingSegment] = []
+        self._segment_chapter: int | None = None
+        self._segment_started_at = ""
+        self._segment_word_from = 0
+        self._session_recorded = False
         self._annotations = AnnotationStore(config.annotations_path)
         # Кэш разрешённых позиций цитат: id -> ((глава, цитата, prefix, suffix), (start, end)|None).
         # Отпечаток в ключе сам инвалидирует запись при изменении аннотации.
@@ -462,9 +498,83 @@ class ReaderWindow(QWidget):
         super().resizeEvent(event)  # type: ignore[arg-type]
         self._update_text_column()
 
+    # --- Журнал чтения (сессии и сегменты по главам) --------------------------
+
+    def _word_offset_at(self, chapter_index: int, fraction: float) -> int:
+        """Абсолютная позиция в книге (слова): начало главы + доля внутри неё."""
+        if not 0 <= chapter_index < len(self._chapter_words):
+            return 0
+        clamped = max(0.0, min(1.0, fraction))
+        return self._chapter_word_offsets[chapter_index] + round(
+            clamped * self._chapter_words[chapter_index]
+        )
+
+    def _close_reading_segment(self, now: str) -> None:
+        if self._segment_chapter is None:
+            return
+        word_to = max(
+            self._segment_word_from,
+            self._word_offset_at(self._segment_chapter, self._current_fraction()),
+        )
+        seconds = _iso_seconds_between(self._segment_started_at, now)
+        if seconds >= 1 or word_to > self._segment_word_from:
+            self._session_segments.append(
+                ReadingSegment(
+                    chapter_index=self._segment_chapter,
+                    started_at=self._segment_started_at,
+                    ended_at=now,
+                    word_from=self._segment_word_from,
+                    word_to=word_to,
+                )
+            )
+        self._segment_chapter = None
+
+    def _note_reading_chapter(self, index: int, fraction: float) -> None:
+        """Смена главы в load_chapter открывает новый сегмент сессии чтения."""
+        if self._reading_store is None or not self._filepath or self._session_recorded:
+            return
+        effective = index if 0 <= index < len(self._chapters) else 0
+        if self._segment_chapter == effective:
+            return
+        now = _now_iso()
+        self._close_reading_segment(now)
+        self._segment_chapter = effective
+        self._segment_started_at = now
+        self._segment_word_from = self._word_offset_at(effective, fraction)
+
+    def _finish_reading_session(self) -> None:
+        """Уход со страницы: закрыть сегмент и один раз записать сессию в журнал."""
+        if self._session_recorded:
+            return
+        self._session_recorded = True
+        if self._reading_store is None or not self._filepath:
+            return
+        now = _now_iso()
+        self._close_reading_segment(now)
+        total_words = sum(segment.words_read for segment in self._session_segments)
+        total_seconds = _iso_seconds_between(self._session_started_at, now)
+        if total_seconds < 5 and total_words == 0:
+            return  # случайное открытие-закрытие следов в журнале не оставляет
+        session = ReadingSession(
+            id=uuid.uuid4().hex[:16],
+            book_id=self._book_id,
+            path=self._filepath,
+            title=Path(self._filepath).stem,
+            started_at=self._session_started_at,
+            ended_at=now,
+            book_words=self._total_words,
+            chapter_count=len(self._chapters),
+            segments=tuple(self._session_segments),
+        )
+        if not self._reading_store.append_session(session):
+            logger.warning(
+                "Сессия чтения не записана: %s", self._reading_store.last_save_error
+            )
+
     def hideEvent(self, event: object) -> None:
         # Ушли с страницы читалки (домой/закрыли окно) — позиция сохранена.
         self.save_bookmark()
+        self._finish_reading_session()
         super().hideEvent(event)  # type: ignore[arg-type]
 
     def eventFilter(self, obj: object, event: object) -> bool:
@@ -1388,6 +1498,7 @@ class ReaderWindow(QWidget):
         В непрерывном режиме документ строится один раз, переход — скролл
         к заголовку главы (+ доля внутри главы из ``yview_pos``).
         """
+        self._note_reading_chapter(index, yview_pos)
         if index < 0 or index >= len(self._chapters):
             index = 0
         fraction = max(0.0, min(1.0, yview_pos))

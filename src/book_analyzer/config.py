@@ -145,6 +145,11 @@ class ConfigManager:
         """Папка файлов обложек библиотеки рядом с ``config.json``."""
         return self.path.parent / "covers"
 
+    @property
+    def reading_log_path(self) -> Path:
+        """Файл журнала чтения рядом с ``config.json`` (см. reading_store)."""
+        return self.path.parent / "reading_log.json"
+
     def load_config(self) -> None:
         if self.path.exists():
             try:
