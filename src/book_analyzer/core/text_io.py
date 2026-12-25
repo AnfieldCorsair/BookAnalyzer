@@ -10,11 +10,12 @@ from pathlib import Path
 def decode_book_bytes(data: bytes) -> str:
     """Декодировать байты книги: сначала UTF-8, при ошибке — CP1251.
 
-    Поведение повторяет legacy ``BookAnalyzerApp.load_file`` один в один,
-    включая то, что BOM не срезается (кодировка ``utf-8``, а не ``utf-8-sig``).
+    Используется ``utf-8-sig``: BOM в начале UTF-8 файла срезается
+    (legacy читал с ``utf-8`` и оставлял ``\\ufeff`` — из-за этого
+    заголовок «Глава 1» на первой строке мог не распознаться).
     """
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1251")
 

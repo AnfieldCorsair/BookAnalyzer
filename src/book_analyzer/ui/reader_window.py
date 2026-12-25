@@ -96,7 +96,7 @@ class ReaderWindow(QDialog):
         toolbar.addWidget(self.search_in_chapter_button)
         self.search_global_button = QPushButton("Везде")
         self.search_global_button.setObjectName("searchGlobalButton")
-        self.search_global_button.clicked.connect(self._search_globalClicked)
+        self.search_global_button.clicked.connect(self._search_global_clicked)
         toolbar.addWidget(self.search_global_button)
         toolbar.addStretch()
         self.bookmark_button = QPushButton("Сделать закладку")
@@ -227,7 +227,7 @@ class ReaderWindow(QDialog):
         """Главы, содержащие запрос в теле (без всплывающих окон — для тестов)."""
         return chapters_containing(self._chapters, query.strip())
 
-    def _search_globalClicked(self) -> None:
+    def _search_global_clicked(self) -> None:
         query = self.search_edit.text().strip()
         if not query:
             return

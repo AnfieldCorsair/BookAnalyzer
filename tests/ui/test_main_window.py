@@ -57,3 +57,32 @@ def test_settings_dialog_saves_to_config(qtbot, loaded_window, config, monkeypat
     assert config.get("keyword") == "chapter"
     assert config.get("current_theme") == "Sepia"
     assert config.get("font_size") == 21
+
+
+def test_settings_empty_keyword_keeps_previous(qtbot, loaded_window, config, monkeypatch):
+    from book_analyzer.ui.settings_dialog import SettingsDialog
+
+    config.set("keyword", "глава")
+    dialog = SettingsDialog(config, loaded_window)
+    qtbot.addWidget(dialog)
+    dialog.keyword_edit.setText("   ")
+    monkeypatch.setattr(SettingsDialog, "accept", lambda self: None)
+    dialog.save_and_apply()
+    assert config.get("keyword") == "глава"
+
+
+def test_settings_saved_closes_child_windows(qtbot, loaded_window):
+    reader = loaded_window.open_reader()
+    analytics = loaded_window.open_analytics()
+    assert reader is not None and analytics is not None
+    qtbot.addWidget(reader)
+    qtbot.addWidget(analytics)
+    reader.show()
+    analytics.show()
+
+    loaded_window._on_settings_saved()
+
+    assert not reader.isVisible()
+    assert not analytics.isVisible()
+    assert loaded_window._reader_window is None
+    assert loaded_window._analytics_window is None

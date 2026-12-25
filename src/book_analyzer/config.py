@@ -26,8 +26,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "bookmarks": {},
 }
 
-# Цветовые темы legacy (Tk-ключи). В фазе PySide UI эти палитры лягут
-# в основу QSS-тем Dark/Light/Sepia.
+# Цветовые палитры тем (ключи унаследованы от Tk-версии);
+# ui.theme строит из них QSS для Dark/Light/Sepia.
 DEFAULT_THEMES: dict[str, dict[str, str]] = {
     "Dark": {
         "bg_main": "#2b2b2b", "fg_main": "#e0e0e0",
@@ -78,7 +78,9 @@ def default_config_path() -> Path:
     elif sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
     else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME") or "")
+        # Относительный XDG_CONFIG_HOME по спеке игнорируется.
+        base = xdg if xdg.is_absolute() else Path.home() / ".config"
     return base / "BookAnalyzer" / "config.json"
 
 
@@ -140,6 +142,11 @@ class ConfigManager:
 
     def set(self, key: str, value: Any) -> None:
         self.config[key] = value
+        self.save_config()
+
+    def set_many(self, values: dict[str, Any]) -> None:
+        """Несколько ключей одним сохранением (legacy писал файл на каждый set)."""
+        self.config.update(values)
         self.save_config()
 
     def save_bookmark(self, filepath: str, chapter_idx: int, y_pos: float) -> None:

@@ -29,7 +29,9 @@ def split_chapters(
 
     Заголовок — строка вида «Глава 12» / «Глава 1.2» (без учёта регистра,
     ``keyword`` экранируется). Текст до первой главы (включая случай, когда
-    заголовков нет вовсе) попадает в вводную главу ``intro_title``.
+    заголовков нет вовсе) попадает в вводную главу ``intro_title``;
+    пустые строки перед первой главой вводную главу не создают, а
+    заголовок в самом конце текста даёт последнюю (пустую) главу.
     Fallback-глава ``empty_title`` со всем текстом появляется только
     для пустого текста — как в legacy-аналитике.
     """
@@ -39,19 +41,24 @@ def split_chapters(
     chapters: list[Chapter] = []
     current_title = intro_title
     current_content: list[str] = []
+    seen_heading = False
+
+    def has_content() -> bool:
+        return any(line.strip() for line in current_content)
 
     for line in text.splitlines():
         if pattern.match(line):
-            if current_content or current_title != intro_title:
+            if seen_heading or has_content():
                 chapters.append(
                     Chapter(current_title, "\n".join(current_content))
                 )
+            seen_heading = True
             current_title = line.strip()
             current_content = []
         else:
             current_content.append(line)
 
-    if current_content:
+    if seen_heading or has_content():
         chapters.append(Chapter(current_title, "\n".join(current_content)))
 
     return chapters if chapters else [Chapter(empty_title, text)]

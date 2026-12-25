@@ -95,3 +95,14 @@ def test_legacy_config_migrates_once(tmp_path, monkeypatch):
     target.write_text(json.dumps({"keyword": "chapter"}), encoding="utf-8")
     assert resolve_config_path() == target
     assert json.loads(target.read_text(encoding="utf-8")) == {"keyword": "chapter"}
+
+
+def test_set_many_updates_and_persists(tmp_path):
+    path = tmp_path / "config.json"
+    manager = ConfigManager(path)
+    manager.set_many({"keyword": "chapter", "current_theme": "Sepia", "font_size": 18})
+    reloaded = ConfigManager(path)
+    assert reloaded.get("keyword") == "chapter"
+    assert reloaded.get("current_theme") == "Sepia"
+    assert reloaded.get("font_size") == 18
+    assert reloaded.get("font_family") == "Georgia"  # дефолт не задет
