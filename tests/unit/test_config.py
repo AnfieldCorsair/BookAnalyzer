@@ -14,6 +14,9 @@ def test_defaults_created_on_first_run(tmp_path):
     assert manager.get("font_family") == "Literata"  # встроенная гарнитура
     assert manager.get("font_size") == 14
     assert manager.get("line_spacing") == 120
+    assert manager.get("reading_mode") == "chapters"
+    assert manager.get("recent_books") == []
+    assert manager.get("last_book") is None
     assert manager.get("bookmarks") == {}
 
 

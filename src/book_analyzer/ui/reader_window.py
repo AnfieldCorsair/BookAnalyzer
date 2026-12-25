@@ -4,17 +4,23 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPalette,
+    QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -30,13 +36,92 @@ from PySide6.QtWidgets import (
 )
 
 from book_analyzer.config import ConfigManager
-from book_analyzer.core import Chapter, chapters_containing, split_chapters
+from book_analyzer.core import (
+    Chapter,
+    chapters_containing,
+    format_reading_time,
+    split_chapters,
+)
 from book_analyzer.ui.fonts import ensure_fonts_registered, font_families
 from book_analyzer.ui.theme import THEMES, get_stylesheet
 
 
-class ReaderWindow(QDialog):
-    """Окно чтения одной книги (главы — из ``core.split_chapters``)."""
+class ChapterProgressBar(QWidget):
+    """Прогресс книги сегментами по главам; клик по сегменту — переход."""
+
+    chapter_clicked = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("chapterProgressBar")
+        self.setFixedHeight(14)
+        self._weights: list[float] = []
+        self._current = 0
+        self._fraction = 0.0
+
+    def set_progress(
+        self, weights: list[float], current: int, fraction: float
+    ) -> None:
+        self._weights = [max(0.0, float(w)) for w in weights]
+        self._current = current
+        self._fraction = max(0.0, min(1.0, fraction))
+        self.update()
+
+    @property
+    def weights(self) -> list[float]:
+        return list(self._weights)
+
+    def _segment_bounds(self) -> list[tuple[int, int]]:
+        total = sum(self._weights)
+        if total <= 0 or self.width() <= 0:
+            return []
+        bounds = []
+        x = 0.0
+        for weight in self._weights:
+            end = x + weight / total * self.width()
+            bounds.append((round(x), round(end)))
+            x = end
+        return bounds
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        bounds = self._segment_bounds()
+        if not bounds:
+            return
+        painter = QPainter(self)
+        separator = self.palette().color(QPalette.ColorRole.Window)
+        track = QColor(128, 128, 128, 110)
+        fill = QColor("#4a90e2")
+        y0 = (self.height() - 6) // 2
+        for index, (x0, x1) in enumerate(bounds):
+            painter.fillRect(x0, y0, max(0, x1 - x0), 6, track)
+            if index < self._current:
+                painter.fillRect(x0, y0, max(0, x1 - x0), 6, fill)
+            elif index == self._current:
+                done = round((x1 - x0) * self._fraction)
+                painter.fillRect(x0, y0, done, 6, fill)
+            if index < len(bounds) - 1:
+                painter.fillRect(x1 - 1, y0, 1, 6, separator)
+        painter.end()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        super().mousePressEvent(event)
+        bounds = self._segment_bounds()
+        x = event.position().x()
+        for index, (x0, x1) in enumerate(bounds):
+            if x0 <= x < x1 or (index == len(bounds) - 1 and x == x1):
+                self.chapter_clicked.emit(index)
+                return
+
+
+class ReaderWindow(QWidget):
+    """Читалка одной книги внутри главного окна (главы — ``core.split_chapters``).
+
+    Режимы: по главам (`chapters`) и непрерывная лента (`continuous`);
+    оглавление — выдвижная панель, текст — центрированная колонка.
+    """
+
+    back_requested = Signal()
 
     def __init__(
         self,
@@ -63,11 +148,18 @@ class ReaderWindow(QDialog):
         self._loading = False
         self._typography_syncing = False
         self._highlight_selections: list[QTextEdit.ExtraSelection] = []
+        self._reading_mode = (
+            "continuous" if str(config.get("reading_mode") or "") == "continuous" else "chapters"
+        )
+        self._continuous_built = False
+        self._heading_blocks: list[int] = []
+        self._focus_mode = False
+        self._chapter_words = [len(c.content.split()) for c in self._chapters]
+        self._total_words = sum(self._chapter_words)
 
         self.setObjectName("readerWindow")
-        self.setWindowTitle("Чтение")
-        self.resize(1100, 750)
         self._build_ui()
+        self._build_shortcuts()
 
         for chapter in self._chapters:
             self.chapter_list.addItem(chapter.title)
@@ -81,6 +173,7 @@ class ReaderWindow(QDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setObjectName("readerSplitter")
         root.addWidget(splitter)
+        self.splitter = splitter
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -93,11 +186,27 @@ class ReaderWindow(QDialog):
         self.chapter_list.currentRowChanged.connect(self._on_toc_changed)
         left_layout.addWidget(self.chapter_list)
         splitter.addWidget(left)
+        # Тихая читалка: оглавление выдвижное, по умолчанию спрятано.
+        self.toc_pane = left
+        left.setObjectName("tocPane")
+        left.setVisible(False)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
 
-        toolbar = QHBoxLayout()
+        self.toolbar_widget = QWidget()
+        self.toolbar_widget.setObjectName("readerToolbar")
+        toolbar = QHBoxLayout(self.toolbar_widget)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        self.back_button = QPushButton("← Книги")
+        self.back_button.setObjectName("backToHomeButton")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        toolbar.addWidget(self.back_button)
+        self.toc_toggle_button = QPushButton("Оглавление")
+        self.toc_toggle_button.setObjectName("tocToggleButton")
+        self.toc_toggle_button.setCheckable(True)
+        self.toc_toggle_button.toggled.connect(self._set_toc_visible)
+        toolbar.addWidget(self.toc_toggle_button)
         toolbar.addWidget(QLabel("Поиск:"))
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("searchEdit")
@@ -112,6 +221,18 @@ class ReaderWindow(QDialog):
         self.search_global_button.clicked.connect(self._search_global_clicked)
         toolbar.addWidget(self.search_global_button)
         toolbar.addStretch()
+        self.continuous_mode_button = QPushButton("Лента")
+        self.continuous_mode_button.setObjectName("continuousModeButton")
+        self.continuous_mode_button.setToolTip("Непрерывный режим: все главы подряд одним текстом")
+        self.continuous_mode_button.setCheckable(True)
+        self.continuous_mode_button.setChecked(self._reading_mode == "continuous")
+        self.continuous_mode_button.toggled.connect(self._on_continuous_toggled)
+        toolbar.addWidget(self.continuous_mode_button)
+        self.focus_mode_button = QPushButton("Фокус")
+        self.focus_mode_button.setObjectName("focusModeButton")
+        self.focus_mode_button.setToolTip("Скрыть кнопки и оглавление (Esc — выход, F11 — переключатель)")
+        self.focus_mode_button.clicked.connect(lambda: self._set_focus_mode(True))
+        toolbar.addWidget(self.focus_mode_button)
         self.bookmark_button = QPushButton("Сделать закладку")
         self.bookmark_button.setObjectName("bookmarkButton")
         self.bookmark_button.setVisible(self._filepath is not None)
@@ -122,7 +243,7 @@ class ReaderWindow(QDialog):
         self.typography_button.setToolTip("Оформление текста")
         self.typography_button.setCheckable(True)
         toolbar.addWidget(self.typography_button)
-        right_layout.addLayout(toolbar)
+        right_layout.addWidget(self.toolbar_widget)
 
         self.typography_panel = self._build_typography_panel()
         self.typography_panel.setVisible(False)
@@ -132,10 +253,29 @@ class ReaderWindow(QDialog):
         self.text_area = QTextEdit()
         self.text_area.setObjectName("readerText")
         self.text_area.setReadOnly(True)
+        self.text_area.installEventFilter(self)
+        self.text_area.verticalScrollBar().valueChanged.connect(
+            self._on_scroll_changed
+        )
         self._apply_typography()
         right_layout.addWidget(self.text_area)
 
-        nav = QHBoxLayout()
+        self.progress_widget = QWidget()
+        self.progress_widget.setObjectName("readerProgressRow")
+        progress_layout = QHBoxLayout(self.progress_widget)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        self.progress_bar = ChapterProgressBar()
+        self.progress_bar.chapter_clicked.connect(self._on_progress_clicked)
+        progress_layout.addWidget(self.progress_bar, 1)
+        self.remaining_time_label = QLabel("")
+        self.remaining_time_label.setObjectName("remainingTimeLabel")
+        progress_layout.addWidget(self.remaining_time_label)
+        right_layout.addWidget(self.progress_widget)
+
+        self.nav_widget = QWidget()
+        self.nav_widget.setObjectName("readerNav")
+        nav = QHBoxLayout(self.nav_widget)
+        nav.setContentsMargins(0, 0, 0, 0)
         self.prev_button = QPushButton("< Пред. глава")
         self.prev_button.setObjectName("prevChapterButton")
         self.prev_button.clicked.connect(self.prev_chapter)
@@ -148,10 +288,254 @@ class ReaderWindow(QDialog):
         self.next_button.setObjectName("nextChapterButton")
         self.next_button.clicked.connect(self.next_chapter)
         nav.addWidget(self.next_button)
-        right_layout.addLayout(nav)
+        right_layout.addWidget(self.nav_widget)
 
         splitter.addWidget(right)
-        splitter.setSizes([250, 850])
+        splitter.setSizes([0, 1000])
+
+    def _build_shortcuts(self) -> None:
+        escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        escape.activated.connect(lambda: self._set_focus_mode(False))
+        f11 = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
+        f11.activated.connect(self._toggle_focus_mode)
+
+    def _set_toc_visible(self, visible: bool) -> None:
+        self.toc_pane.setVisible(visible)
+        if visible:
+            self.splitter.setSizes([250, max(0, self.width() - 250)])
+
+    def _update_text_column(self) -> None:
+        """Центрированная колонка текста ~68 знаков: ширина документа + поля."""
+        text_area = getattr(self, "text_area", None)
+        if text_area is None:
+            return
+        width = text_area.width()
+        if width <= 0:
+            return
+        char_width = QFontMetrics(text_area.font()).averageCharWidth() or 8
+        scrollbar_w = text_area.verticalScrollBar().width() or 12
+        available = width - 24 - scrollbar_w
+        column = int(min(char_width * 68, available)) if available > 200 else available
+        column = max(120, column)
+        side = max(0, (width - column - scrollbar_w) // 2)
+        text_area.setViewportMargins(side, 0, side, 0)
+        document = text_area.document()
+        if abs(document.textWidth() - column) > 1:
+            document.setTextWidth(float(column))
+
+    def resizeEvent(self, event: object) -> None:
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        self._update_text_column()
+
+    def hideEvent(self, event: object) -> None:
+        # Ушли с страницы читалки (домой/закрыли окно) — позиция сохранена.
+        self.save_bookmark()
+        super().hideEvent(event)  # type: ignore[arg-type]
+
+    def eventFilter(self, obj: object, event: object) -> bool:
+        if obj is getattr(self, "text_area", None) and event.type() == QEvent.Type.KeyPress:
+            key = event.key()  # type: ignore[attr-defined]
+            if key == Qt.Key.Key_Escape and self._focus_mode:
+                self._set_focus_mode(False)
+                return True
+            if key == Qt.Key.Key_F11:
+                self._toggle_focus_mode()
+                return True
+        return super().eventFilter(obj, event)  # type: ignore[arg-type]
+
+    def _set_focus_mode(self, on: bool) -> None:
+        if on == self._focus_mode:
+            return
+        self._focus_mode = on
+        self.toolbar_widget.setVisible(not on)
+        self.nav_widget.setVisible(not on)
+        self.progress_widget.setVisible(not on)
+        if on:
+            self.typography_panel.setVisible(False)
+            self.toc_toggle_button.setChecked(False)
+        else:
+            self.typography_panel.setVisible(self.typography_button.isChecked())
+
+    def _toggle_focus_mode(self) -> None:
+        self._set_focus_mode(not self._focus_mode)
+
+    @property
+    def focus_mode(self) -> bool:
+        return self._focus_mode
+
+    # --- Прогресс и оставшееся время -------------------------------------------
+
+    def _is_continuous(self) -> bool:
+        return self._reading_mode == "continuous"
+
+    @property
+    def reading_mode(self) -> str:
+        return self._reading_mode
+
+    def _current_fraction(self) -> float:
+        """Доля прочитанного внутри текущей главы (для закладок и прогресса)."""
+        if self._is_continuous() and self._continuous_built:
+            return self._continuous_fraction()
+        return self.scroll_ratio()
+
+    def overall_progress(self) -> float:
+        """Доля прочитанного во всей книге (0..1), по словам глав."""
+        if self._total_words <= 0:
+            return 0.0
+        before = sum(self._chapter_words[: self._current_index])
+        current = self._chapter_words[self._current_index] if self._chapters else 0
+        return (before + current * self._current_fraction()) / self._total_words
+
+    def remaining_reading_minutes(self) -> int:
+        remaining_words = max(
+            0, self._total_words - round(self.overall_progress() * self._total_words)
+        )
+        return -(-remaining_words // 200)  # ceil, 200 слов/мин как в статистике
+
+    def _update_progress(self) -> None:
+        if not hasattr(self, "progress_bar"):
+            return
+        weights = [float(max(1, w)) for w in self._chapter_words]
+        self.progress_bar.set_progress(
+            weights, self._current_index, self._current_fraction()
+        )
+        minutes = self.remaining_reading_minutes()
+        self.remaining_time_label.setText(
+            f"Осталось ≈ {format_reading_time(minutes)}" if minutes else "Финишная прямая"
+        )
+
+    def _on_progress_clicked(self, index: int) -> None:
+        self.load_chapter(index)
+
+    def _sync_chapter_header(self, index: int) -> None:
+        self.chapter_info_label.setText(
+            f"Глава {index + 1} из {len(self._chapters)}"
+        )
+        self.prev_button.setEnabled(index > 0)
+        self.next_button.setEnabled(index < len(self._chapters) - 1)
+
+    def _on_scroll_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        if self._is_continuous() and self._continuous_built:
+            index = self._chapter_at_middle()
+            if index != self._current_index:
+                self._current_index = index
+                self._loading = True
+                if self.chapter_list.currentRow() != index:
+                    self.chapter_list.setCurrentRow(index)
+                self._loading = False
+                self._sync_chapter_header(index)
+        self._update_progress()
+
+    # --- Непрерывный режим -------------------------------------------------------
+
+    def _on_continuous_toggled(self, checked: bool) -> None:
+        self._set_reading_mode("continuous" if checked else "chapters")
+
+    def _set_reading_mode(self, mode: str) -> None:
+        if mode == self._reading_mode and (
+            mode == "chapters" or self._continuous_built
+        ):
+            return
+        index = self._current_index
+        fraction = self._current_fraction()
+        self._reading_mode = mode
+        self._config.set("reading_mode", mode)
+        self.continuous_mode_button.blockSignals(True)
+        self.continuous_mode_button.setChecked(mode == "continuous")
+        self.continuous_mode_button.blockSignals(False)
+        if mode == "continuous":
+            self._build_continuous_document()
+        else:
+            self._continuous_built = False
+        self.load_chapter(index, fraction)
+
+    def _build_continuous_document(self) -> None:
+        parts = [f"{c.title}\n\n{c.content}" for c in self._chapters]
+        self.text_area.setPlainText("\n\n\n".join(parts))
+        self._apply_typography()
+        self._continuous_built = True
+        self._heading_blocks = self._find_heading_blocks()
+
+    def _find_heading_blocks(self) -> list[int]:
+        """Номера блоков-заголовков глав в непрерывном документе (по порядку)."""
+        found: list[int] = []
+        expected = 0
+        block = self.text_area.document().begin()
+        while block.isValid() and expected < len(self._chapters):
+            if block.text().strip() == self._chapters[expected].title:
+                found.append(block.blockNumber())
+                expected += 1
+            block = block.next()
+        return found
+
+    def _top_block_number(self) -> int:
+        cursor = self.text_area.cursorForPosition(QPoint(0, 0))
+        return cursor.block().blockNumber() if not cursor.isNull() else 0
+
+    def _chapter_span(self, index: int) -> tuple[int, int]:
+        headings = self._heading_blocks
+        if index >= len(headings):
+            return (0, self.text_area.document().blockCount())
+        start = headings[index]
+        end = (
+            headings[index + 1]
+            if index + 1 < len(headings)
+            else self.text_area.document().blockCount()
+        )
+        return (start, max(start + 1, end))
+
+    def _chapter_at_block(self, block_number: int) -> int:
+        current = 0
+        for index, heading in enumerate(self._heading_blocks):
+            if heading <= block_number:
+                current = index
+            else:
+                break
+        return current
+
+    def _chapter_at_top(self) -> int:
+        return self._chapter_at_block(self._top_block_number())
+
+    def _chapter_at_middle(self) -> int:
+        """Глава в середине экрана — устойчивее верха для коротких книг."""
+        y = max(0, self.text_area.viewport().height() // 2)
+        cursor = self.text_area.cursorForPosition(QPoint(0, y))
+        if cursor.isNull():
+            return self._current_index
+        return self._chapter_at_block(cursor.block().blockNumber())
+
+    def _continuous_fraction(self) -> float:
+        start, end = self._chapter_span(self._current_index)
+        span = max(1, end - start)
+        fraction = (self._top_block_number() - start) / span
+        return max(0.0, min(1.0, fraction))
+
+    def _scroll_to_chapter_continuous(self, index: int, fraction: float) -> None:
+        if not self._heading_blocks:
+            self._heading_blocks = self._find_heading_blocks()
+        if not self._heading_blocks:
+            return
+        start, end = self._chapter_span(index)
+        target = start + round(max(0.0, min(1.0, fraction)) * max(0, end - start - 1))
+        block = self.text_area.document().findBlockByNumber(target)
+        cursor = QTextCursor(block)
+        self.text_area.setTextCursor(cursor)
+        # ensureCursorVisible оставил бы заголовок у нижнего края; считаем
+        # скролл по доле блоков вручную, чтобы целевой блок был наверху.
+        _family, _size, spacing = self._read_typography()
+        line_height = max(
+            1.0, QFontMetrics(self.text_area.font()).height() * spacing / 100.0
+        )
+        visible_blocks = max(1, int(self.text_area.viewport().height() / line_height))
+        total_blocks = self.text_area.document().blockCount()
+        max_first = max(0, total_blocks - visible_blocks)
+        first_block = min(target, max_first)
+        bar = self.text_area.verticalScrollBar()
+        if bar.maximum() > 0 and max_first > 0:
+            bar.setValue(round(first_block / max_first * bar.maximum()))
+        self.text_area.ensureCursorVisible()
 
     def _build_typography_panel(self) -> QWidget:
         """Панель «Aa»: шрифт, размер, интервал строк, тема — всё вживую."""
@@ -254,6 +638,7 @@ class ReaderWindow(QDialog):
         family, size, spacing = self._read_typography()
         self.text_area.setFont(QFont(family, size))
         self._apply_line_spacing(spacing)
+        self._update_text_column()
         if save:
             self._config.set_many(
                 {
@@ -328,32 +713,41 @@ class ReaderWindow(QDialog):
         return self._current_index
 
     def load_chapter(self, index: int, yview_pos: float = 0.0) -> None:
-        """Показать главу; индекс вне диапазона откатывается к первой."""
+        """Показать главу; индекс вне диапазона откатывается к первой.
+
+        В непрерывном режиме документ строится один раз, переход — скролл
+        к заголовку главы (+ доля внутри главы из ``yview_pos``).
+        """
         if index < 0 or index >= len(self._chapters):
             index = 0
-        self._current_index = index
-        chapter = self._chapters[index]
+        fraction = max(0.0, min(1.0, yview_pos))
 
         self._loading = True
-        if self.chapter_list.currentRow() != index:
-            self.chapter_list.setCurrentRow(index)
-        self._loading = False
+        try:
+            self._current_index = index
+            if self.chapter_list.currentRow() != index:
+                self.chapter_list.setCurrentRow(index)
 
-        self.text_area.setPlainText(f"{chapter.title}\n\n{chapter.content}")
-        # Шрифт/интервал применяем после текста: setPlainText сбрасывает
-        # форматирование блоков, включая межстрочный интервал.
-        self._apply_typography()
-        self._highlight_selections = []
-        self.text_area.setExtraSelections([])
+            if self._is_continuous():
+                if not self._continuous_built:
+                    self._build_continuous_document()
+                self._scroll_to_chapter_continuous(index, fraction)
+            else:
+                chapter = self._chapters[index]
+                self.text_area.setPlainText(f"{chapter.title}\n\n{chapter.content}")
+                # Шрифт/интервал после текста: setPlainText сбрасывает
+                # форматирование блоков, включая межстрочный интервал.
+                self._apply_typography()
+                bar = self.text_area.verticalScrollBar()
+                bar.setValue(round(fraction * max(1, bar.maximum())))
 
-        bar = self.text_area.verticalScrollBar()
-        bar.setValue(round(max(0.0, min(1.0, yview_pos)) * max(1, bar.maximum())))
-
-        self.chapter_info_label.setText(
-            f"Глава {index + 1} из {len(self._chapters)}"
-        )
-        self.prev_button.setEnabled(index > 0)
-        self.next_button.setEnabled(index < len(self._chapters) - 1)
+            self._highlight_selections = []
+            self.text_area.setExtraSelections([])
+            self._sync_chapter_header(index)
+        finally:
+            self._loading = False
+        self._update_progress()
+        self._update_text_column()
 
     def next_chapter(self) -> None:
         if self._current_index < len(self._chapters) - 1:
@@ -367,6 +761,8 @@ class ReaderWindow(QDialog):
         if self._loading or row < 0:
             return
         self.load_chapter(row)
+        # Выдвижное оглавление: выбрали главу — панель уезжает обратно.
+        self.toc_toggle_button.setChecked(False)
 
     # --- Поиск и закладки ------------------------------------------------------
 
@@ -425,11 +821,11 @@ class ReaderWindow(QDialog):
         return bar.value() / maximum
 
     def save_bookmark(self) -> bool:
-        """Сохранить текущую главу и позицию прокрутки (доля 0..1) в конфиг."""
+        """Сохранить главу и долю внутри неё (0..1) в конфиг."""
         if not self._filepath:
             return False
         self._config.save_bookmark(
-            self._filepath, self._current_index, self.scroll_ratio()
+            self._filepath, self._current_index, self._current_fraction()
         )
         return True
 

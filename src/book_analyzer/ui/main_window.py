@@ -6,14 +6,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -43,16 +47,26 @@ class MainWindow(QMainWindow):
 
         self.setObjectName("mainWindow")
         self.setWindowTitle(f"Анализатор текста — BookAnalyzer {__version__}")
-        self.resize(560, 640)
+        self.resize(980, 720)
         self._build_ui()
         self.apply_theme()
+        self._refresh_recent_books()
+        self._schedule_restore_last_book()
 
     # --- UI ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
+        """Одно окно — стек страниц: домашняя (файл/недавние/статистика) и читалка."""
+        self._stack = QStackedWidget()
+        self._stack.setObjectName("mainStack")
+        self.home_page = self._build_home_page()
+        self._stack.addWidget(self.home_page)
+        self.setCentralWidget(self._stack)
+        self.statusBar().showMessage("Загрузите .txt-книгу, чтобы начать")
+
+    def _build_home_page(self) -> QWidget:
         central = QWidget()
-        central.setObjectName("centralWidget")
-        self.setCentralWidget(central)
+        central.setObjectName("homePage")
         layout = QVBoxLayout(central)
 
         top = QHBoxLayout()
@@ -73,6 +87,18 @@ class MainWindow(QMainWindow):
         self.filename_label.setObjectName("fileNameLabel")
         file_layout.addWidget(self.filename_label)
         layout.addWidget(file_group)
+
+        recent_group = QGroupBox("Недавние книги (двойной клик — открыть)")
+        recent_layout = QVBoxLayout(recent_group)
+        self.recent_books_list = QListWidget()
+        self.recent_books_list.setObjectName("recentBooksList")
+        self.recent_books_list.setMinimumHeight(110)
+        self.recent_books_list.setMaximumHeight(170)
+        self.recent_books_list.itemDoubleClicked.connect(
+            self._on_recent_double_clicked
+        )
+        recent_layout.addWidget(self.recent_books_list)
+        layout.addWidget(recent_group)
 
         stats_group = QGroupBox("Статистика")
         stats_layout = QVBoxLayout(stats_group)
@@ -111,8 +137,7 @@ class MainWindow(QMainWindow):
         self.continue_button.clicked.connect(self.open_bookmark)
         self.continue_button.setVisible(False)
         layout.addWidget(self.continue_button)
-
-        self.statusBar().showMessage("Загрузите .txt-книгу, чтобы начать")
+        return central
 
     # --- Тема ------------------------------------------------------------------
 
@@ -139,7 +164,9 @@ class MainWindow(QMainWindow):
         self.load_text(text, str(path))
         return True
 
-    def load_text(self, text: str, filepath: str | None = None) -> None:
+    def load_text(
+        self, text: str, filepath: str | None = None, record_recent: bool = True
+    ) -> None:
         """Установить текст книги (для тестовой загрузки без диалога файла)."""
         self._text = text
         self._filepath = filepath
@@ -155,12 +182,78 @@ class MainWindow(QMainWindow):
         self._refresh_bookmark_button()
         if filepath:
             self.statusBar().showMessage(f"Загружено: {Path(filepath).name}")
+            if record_recent:
+                self._record_recent_book(filepath)
 
     def _refresh_bookmark_button(self) -> None:
         has_bookmark = bool(
             self._filepath and self._config.get_bookmark(self._filepath)
         )
         self.continue_button.setVisible(has_bookmark)
+
+    # --- Недавние книги и автопродолжение ---------------------------------------
+
+    def _record_recent_book(self, filepath: str) -> None:
+        recent = self._config.get("recent_books")
+        paths = [p for p in recent if isinstance(p, str) and p != filepath] if isinstance(recent, list) else []
+        paths.insert(0, filepath)
+        self._config.set_many(
+            {"recent_books": paths[:10], "last_book": filepath}
+        )
+        self._refresh_recent_books()
+
+    def _refresh_recent_books(self) -> None:
+        if not hasattr(self, "recent_books_list"):
+            return
+        self.recent_books_list.clear()
+        recent = self._config.get("recent_books")
+        if not isinstance(recent, list):
+            return
+        for path in recent:
+            if not isinstance(path, str):
+                continue
+            item = QListWidgetItem(Path(path).name or path)
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setToolTip(path)
+            self.recent_books_list.addItem(item)
+
+    def recent_book_paths(self) -> list[str]:
+        paths: list[str] = []
+        for row in range(self.recent_books_list.count()):
+            item = self.recent_books_list.item(row)
+            if item is not None:
+                paths.append(str(item.data(Qt.ItemDataRole.UserRole)))
+        return paths
+
+    def _on_recent_double_clicked(self, item: QListWidgetItem) -> None:
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(path, str):
+            self.open_recent_book(path)
+
+    def open_recent_book(self, path: str | Path) -> ReaderWindow | None:
+        """Открыть недавнюю книгу: с закладки, если есть, иначе с начала."""
+        if not self.load_book(path):
+            return None
+        return self.open_bookmark() or self.open_reader()
+
+    def _schedule_restore_last_book(self) -> None:
+        last = self._config.get("last_book")
+        if isinstance(last, str) and last and Path(last).is_file():
+            # После показа главного окна: загрузить книгу и, если есть
+            # закладка, сразу перейти к читалке на сохранённой позиции.
+            QTimer.singleShot(0, self._restore_last_book)
+
+    def _restore_last_book(self) -> None:
+        last = self._config.get("last_book")
+        if not isinstance(last, str) or not Path(last).is_file():
+            return
+        try:
+            text = read_book(last)
+        except Exception:  # noqa: BLE001 - автозагрузка не должна ронять старт
+            return
+        self.load_text(text, last, record_recent=False)
+        if self._config.get_bookmark(last):
+            self.open_bookmark()
 
     @property
     def text(self) -> str:
@@ -179,24 +272,47 @@ class MainWindow(QMainWindow):
 
     def _on_settings_saved(self) -> None:
         """Применить настройки: QSS без пересоздания виджетов (legacy сбрасывал
-        статистику) и закрыть окна читалки/аналитики — они построены по
-        прежнему разделителю глав и покажут устаревшее разбиение."""
+        статистику), читалку пересобрать (разделитель глав мог измениться —
+        позиция при этом сохраняется в закладку), аналитику закрыть."""
         self.apply_theme()
-        for window in (self._reader_window, self._analytics_window):
-            if window is not None:
-                window.close()
-        self._reader_window = None
-        self._analytics_window = None
+        self._dispose_reader()
+        if self._analytics_window is not None:
+            self._analytics_window.close()
+            self._analytics_window = None
         self.statusBar().showMessage("Настройки сохранены")
+
+    def _dispose_reader(self) -> None:
+        reader = self._reader_window
+        if reader is None:
+            return
+        reader.save_bookmark()
+        self._stack.removeWidget(reader)
+        reader.hide()
+        reader.deleteLater()
+        self._reader_window = None
+        self._stack.setCurrentWidget(self.home_page)
+
+    def _show_home(self) -> None:
+        self._stack.setCurrentWidget(self.home_page)
+
+    @property
+    def on_home_page(self) -> bool:
+        return self._stack.currentWidget() is self.home_page
+
+    def _show_reader(self, reader: ReaderWindow) -> ReaderWindow:
+        self._dispose_reader()
+        reader.back_requested.connect(self._show_home)
+        self._reader_window = reader
+        self._stack.addWidget(reader)
+        self._stack.setCurrentWidget(reader)
+        return reader
 
     def open_reader(self) -> ReaderWindow | None:
         if not self._text:
             return None
-        self._reader_window = ReaderWindow(
-            self, self._text, self._config, self._filepath
+        return self._show_reader(
+            ReaderWindow(self, self._text, self._config, self._filepath)
         )
-        self._reader_window.show()
-        return self._reader_window
 
     def open_bookmark(self) -> ReaderWindow | None:
         if not self._filepath or not self._text:
@@ -204,16 +320,16 @@ class MainWindow(QMainWindow):
         bookmark = self._config.get_bookmark(self._filepath)
         if not bookmark:
             return None
-        self._reader_window = ReaderWindow(
-            self,
-            self._text,
-            self._config,
-            self._filepath,
-            int(bookmark.get("chapter", 0)),
-            float(bookmark.get("yview", 0.0)),
+        return self._show_reader(
+            ReaderWindow(
+                self,
+                self._text,
+                self._config,
+                self._filepath,
+                int(bookmark.get("chapter", 0)),
+                float(bookmark.get("yview", 0.0)),
+            )
         )
-        self._reader_window.show()
-        return self._reader_window
 
     def open_analytics(self) -> AnalyticsWindow | None:
         if not self._text:
