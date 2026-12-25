@@ -84,6 +84,7 @@ def main() -> int:
             grab(reader, "reader-continuous.png")
             reader.close()
 
+        window.resize(900, 700)  # аналитика — страница того же окна
         analytics = window.open_analytics()
         if analytics is not None:
             analytics.tabs.setCurrentIndex(0)

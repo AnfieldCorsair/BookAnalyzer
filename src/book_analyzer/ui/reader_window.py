@@ -549,7 +549,14 @@ class ReaderWindow(QWidget):
         self.typography_font_combo.setObjectName("readerFontCombo")
         self.typography_font_combo.setMinimumWidth(180)
         self.typography_font_combo.addItems(font_families() or ["Literata"])
-        current_font = str(self._config.get("font_family") or "Literata")
+        book_type = (
+            self._config.get_book_typography(self._filepath) or {}
+        )
+        current_font = str(
+            book_type.get("font_family")
+            or self._config.get("font_family")
+            or "Literata"
+        )
         font_index = self.typography_font_combo.findText(current_font)
         if font_index < 0:
             self.typography_font_combo.insertItem(0, current_font)
@@ -589,10 +596,10 @@ class ReaderWindow(QWidget):
             self.typography_theme_combo.setCurrentIndex(theme_index)
         layout.addWidget(self.typography_theme_combo)
 
-        size = self._config_int("font_size", 14, 8, 40)
+        size = self._initial_int(book_type, "font_size", 14, 8, 40)
         self.typography_size_slider.setValue(size)
         self.typography_size_spin.setValue(size)
-        spacing = self._config_int("line_spacing", 120, 90, 180)
+        spacing = self._initial_int(book_type, "line_spacing", 120, 90, 180)
         self.typography_line_spacing_slider.setValue(spacing)
         self.typography_line_spacing_spin.setValue(spacing)
 
@@ -617,6 +624,17 @@ class ReaderWindow(QWidget):
             value = default
         return max(low, min(high, value))
 
+    def _initial_int(
+        self, book_type: dict, key: str, default: int, low: int, high: int
+    ) -> int:
+        """Значение типографики на книгу поверх глобального дефолта конфига."""
+        if key in book_type:
+            try:
+                return max(low, min(high, int(book_type[key])))
+            except (TypeError, ValueError):
+                pass
+        return self._config_int(key, default, low, high)
+
     def _read_typography(self) -> tuple[str, int, int]:
         """Текущая типографика: из панели «Aa», иначе из конфига."""
         if hasattr(self, "typography_font_combo"):
@@ -640,13 +658,15 @@ class ReaderWindow(QWidget):
         self._apply_line_spacing(spacing)
         self._update_text_column()
         if save:
-            self._config.set_many(
-                {
-                    "font_family": family,
-                    "font_size": size,
-                    "line_spacing": spacing,
-                }
-            )
+            values = {
+                "font_family": family,
+                "font_size": size,
+                "line_spacing": spacing,
+            }
+            self._config.set_many(values)
+            if self._filepath:
+                # Типографика запоминается на книгу поверх глобальных дефолтов.
+                self._config.set_book_typography(self._filepath, values)
 
     def _apply_line_spacing(self, percent: int) -> None:
         document = self.text_area.document()

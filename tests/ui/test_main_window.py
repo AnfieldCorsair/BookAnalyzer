@@ -41,6 +41,15 @@ def test_stylesheet_uses_theme_palette():
     assert "#2b2b2b" in get_stylesheet("UnknownTheme")  # fallback → Dark
 
 
+def test_auto_theme_resolves_to_concrete():
+    from book_analyzer.ui.theme import resolve_theme
+
+    resolved = resolve_theme("Auto")
+    assert resolved in ("Dark", "Light")  # системная схема или fallback Dark
+    assert get_stylesheet("Auto") == get_stylesheet(resolved)
+    assert resolve_theme("Sepia") == "Sepia"
+
+
 def test_settings_dialog_saves_to_config(qtbot, loaded_window, config, monkeypatch):
     from book_analyzer.ui.settings_dialog import SettingsDialog
 
@@ -74,18 +83,21 @@ def test_settings_empty_keyword_keeps_previous(qtbot, loaded_window, config, mon
     assert config.get("keyword") == "глава"
 
 
-def test_settings_saved_closes_child_windows(qtbot, loaded_window):
+def test_settings_saved_disposes_reader_and_analytics_pages(qtbot, loaded_window):
+    # Страницы стека взаимоисключающи: сначала читалка, потом аналитика.
     reader = loaded_window.open_reader()
-    analytics = loaded_window.open_analytics()
-    assert reader is not None and analytics is not None
+    assert reader is not None
     qtbot.addWidget(reader)
+    assert loaded_window.on_home_page is False
+
+    analytics = loaded_window.open_analytics()
+    assert analytics is not None
     qtbot.addWidget(analytics)
-    reader.show()
-    analytics.show()
+    assert loaded_window.on_home_page is False
 
     loaded_window._on_settings_saved()
 
-    assert not reader.isVisible()
+    assert loaded_window.on_home_page is True
     assert not analytics.isVisible()
     assert loaded_window._reader_window is None
     assert loaded_window._analytics_window is None
@@ -130,3 +142,25 @@ def test_restore_last_book_autoopens_reader(qtbot, config, tmp_path):
     assert window.filepath == str(book)
     assert window._reader_window.current_chapter_index == 2
     assert window.on_home_page is False
+
+
+def test_recent_item_shows_bookmark_progress(main_window, config, tmp_path):
+    book = tmp_path / "recent.txt"
+    book.write_text(SAMPLE_TEXT, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    # SAMPLE_TEXT: преамбула + 3 главы = 4 раздела.
+    assert config.get("book_meta")[str(book)]["chapters"] == 4
+
+    config.save_bookmark(str(book), 1, 0.0)
+    main_window._refresh_recent_books()
+
+    assert "глава 2 из 4" in main_window.recent_books_list.item(0).text()
+
+
+def test_analytics_is_stack_page_with_back(qtbot, loaded_window):
+    analytics = loaded_window.open_analytics()
+    assert analytics is not None
+    assert loaded_window.on_home_page is False
+
+    analytics.back_button.click()
+    assert loaded_window.on_home_page is True

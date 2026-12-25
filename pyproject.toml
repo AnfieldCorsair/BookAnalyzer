@@ -32,8 +32,10 @@ book-analyzer = "book_analyzer.app:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/book_analyzer"]
 
-# Встроенные шрифты (ttf) и их OFL-лицензии живут внутри пакета — проверить,
-# что hatchling не отрезает не-Python файлы, при сборке wheel.
+# Встроенные шрифты (ttf) и их OFL-лицензии живут внутри пакета; artifacts
+# гарантирует попадание в sdist и wheel. Наличие TTF в wheel дополнительно
+# проверяет job `package` в .github/workflows/tests.yml — чтобы не потерять
+# их молча при смене сборочных зависимостей.
 [tool.hatch.build]
 artifacts = ["src/book_analyzer/assets/fonts/*.ttf", "src/book_analyzer/assets/fonts/*.txt"]
 

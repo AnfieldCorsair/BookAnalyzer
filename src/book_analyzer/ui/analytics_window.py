@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
-"""«Лаборатория текста»: шесть вкладок аналитики на QTabWidget.
+"""«Лаборатория текста»: страница главного окна, шесть вкладок на QTabWidget.
 
-Расчёты — ленивые: вкладка считается при первом показе, чтобы окно не
-висло на больших книгах. Логика — ``book_analyzer.core.analysis``.
+Расчёты — ленивые: вкладка считается при первом показе, чтобы страница не
+висла на больших книгах. Логика — ``book_analyzer.core.analysis``.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -39,6 +38,7 @@ from book_analyzer.core import (
     water_level,
     water_percentage,
 )
+from book_analyzer.ui.theme import resolve_theme
 
 TAB_NAMES = ["Общее", "Слова", "Предложения", "Повторы", "Герои", "Корректор"]
 
@@ -104,8 +104,10 @@ def _add_row(table: QTableWidget, values: list[str]) -> None:
         table.setItem(row, column, QTableWidgetItem(value))
 
 
-class AnalyticsWindow(QDialog):
-    """Окно аналитики по уже загруженному тексту книги."""
+class AnalyticsWindow(QWidget):
+    """Страница «Лаборатории текста» по уже загруженному тексту книги."""
+
+    back_requested = Signal()
 
     def __init__(
         self, parent: QWidget | None, text: str, config: ConfigManager
@@ -118,8 +120,6 @@ class AnalyticsWindow(QDialog):
         self._loaded_tabs: set[int] = set()
 
         self.setObjectName("analyticsWindow")
-        self.setWindowTitle("Лаборатория текста")
-        self.resize(900, 700)
         self._build_ui()
 
         self.tabs.currentChanged.connect(self._load_tab)
@@ -129,6 +129,13 @@ class AnalyticsWindow(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        top_row = QHBoxLayout()
+        self.back_button = QPushButton("← Книги")
+        self.back_button.setObjectName("analyticsBackButton")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        top_row.addWidget(self.back_button)
+        top_row.addStretch()
+        layout.addLayout(top_row)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("analyticsTabs")
         layout.addWidget(self.tabs)
@@ -141,7 +148,7 @@ class AnalyticsWindow(QDialog):
         self.author_label.setObjectName("authorPercentLabel")
         self.dialogue_label = QLabel("Диалоги: —")
         self.dialogue_label.setObjectName("dialoguePercentLabel")
-        theme = str(self._config.get("current_theme") or "Dark")
+        theme = resolve_theme(str(self._config.get("current_theme") or "Dark"))
         self.balance_bar = BalanceBar(theme)
         general_layout.addWidget(self.author_label)
         general_layout.addWidget(self.dialogue_label)
