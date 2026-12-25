@@ -23,13 +23,23 @@ jobs:
       - run: PYTHONPATH=src python -m pytest tests/unit -q
 
   ui:
-    name: UI tests (PySide6, offscreen)
+    name: UI tests (python ${{ matrix.python-version }}, scale ${{ matrix.qt-scale-factor }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        qt-scale-factor: ["1"]
+        include:
+          # Отдельный прогон с двойным DPI-масштабом: проверяем, что
+          # компоновка не разваливается при QT_SCALE_FACTOR=2.
+          - python-version: "3.12"
+            qt-scale-factor: "2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       # Системные библиотеки, нужные Qt даже в offscreen-режиме.
       - name: Install Qt system libraries
         run: |
@@ -39,4 +49,38 @@ jobs:
       - name: Run UI tests headless
         env:
           QT_QPA_PLATFORM: "offscreen"
+          QT_SCALE_FACTOR: ${{ matrix.qt-scale-factor }}
         run: python -m pytest tests/ui -q
+
+  package:
+    name: wheel contains bundled fonts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        run: pip wheel . -w dist-check --no-deps
+      # Шрифты в wheel держит hatch artifacts; проверяем громко, чтобы
+      # TTF не потерялись из колеса молча при смене сборки.
+      - name: Assert fonts inside wheel
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          wheel = sorted(glob.glob("dist-check/*.whl"))[0]
+          names = set(zipfile.ZipFile(wheel).namelist())
+          expected = {
+              "book_analyzer/assets/fonts/Literata.ttf",
+              "book_analyzer/assets/fonts/Literata-Italic.ttf",
+              "book_analyzer/assets/fonts/PTSerif-Regular.ttf",
+              "book_analyzer/assets/fonts/PTSerif-Bold.ttf",
+              "book_analyzer/assets/fonts/PTSerif-Italic.ttf",
+              "book_analyzer/assets/fonts/PTSerif-BoldItalic.ttf",
+              "book_analyzer/assets/fonts/OFL-Literata.txt",
+              "book_analyzer/assets/fonts/OFL-PTSerif.txt",
+          }
+          missing = expected - names
+          assert not missing, f"missing in {wheel}: {sorted(missing)}"
+          print(f"OK: {len(expected)} bundled font files in {wheel}")
+          PY

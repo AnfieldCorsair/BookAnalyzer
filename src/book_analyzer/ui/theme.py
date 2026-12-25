@@ -1,24 +1,51 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
-"""QSS-темы Dark/Light/Sepia на основе палитр legacy-`ConfigManager`."""
+"""QSS-темы Dark/Light/Sepia (+Auto) на основе палитр legacy-`ConfigManager`."""
 
 from __future__ import annotations
 
+from PySide6.QtWidgets import QApplication
+
 from book_analyzer.config import DEFAULT_THEMES
 
-THEMES = ["Dark", "Light", "Sepia"]
+THEMES = ["Dark", "Light", "Sepia", "Auto"]
+
+
+def resolve_theme(theme_name: str) -> str:
+    """Конкретная тема для ``Auto``/неизвестной.
+
+    ``Auto`` следует системной цветовой схеме (`QStyleHints.colorScheme`,
+    Qt ≥ 6.8): Light → Light, Dark (и отсутствие предпочтения) → Dark.
+    Неизвестное имя откатывается к Dark, как в legacy.
+    """
+    if theme_name in DEFAULT_THEMES:
+        return theme_name
+    if theme_name == "Auto":
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                scheme = app.styleHints().colorScheme()
+            except AttributeError:  # Qt без QStyleHints.colorScheme
+                return "Dark"
+            # В PySide6 значение enum не доступно через класс QStyleHints —
+            # сравниваем по имени (Light/Dark/Unknown).
+            scheme_name = getattr(scheme, "name", "") or str(scheme).rsplit(".", 1)[-1]
+            return "Light" if scheme_name == "Light" else "Dark"
+        return "Dark"
+    return "Dark"
 
 
 def get_stylesheet(theme_name: str) -> str:
     """Стиль приложения для темы; неизвестная тема откатывается к Dark."""
-    c = DEFAULT_THEMES.get(theme_name, DEFAULT_THEMES["Dark"])
+    c = DEFAULT_THEMES[resolve_theme(theme_name)]
     return f"""
 QMainWindow, QDialog {{
     background-color: {c['bg_main']};
     color: {c['fg_main']};
 }}
 QWidget#readerWindow, QWidget#readerToolbar, QWidget#readerNav,
-QWidget#readerProgressRow, QWidget#homePage, QWidget#tocPane {{
+QWidget#readerProgressRow, QWidget#homePage, QWidget#tocPane,
+QWidget#analyticsWindow {{
     background-color: {c['bg_main']};
 }}
 QLabel {{

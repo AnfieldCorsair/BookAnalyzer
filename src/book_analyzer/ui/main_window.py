@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
 
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
-from book_analyzer.core import basic_stats, format_int, format_reading_time, read_book
+from book_analyzer.core import (
+    basic_stats,
+    format_int,
+    format_reading_time,
+    read_book,
+    split_chapters,
+)
 from book_analyzer.ui.analytics_window import AnalyticsWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
@@ -183,7 +189,12 @@ class MainWindow(QMainWindow):
         if filepath:
             self.statusBar().showMessage(f"Загружено: {Path(filepath).name}")
             if record_recent:
-                self._record_recent_book(filepath)
+                keyword = str(self._config.get("keyword") or "глава")
+                self._record_recent_book(
+                    filepath,
+                    chapters=len(split_chapters(text, keyword)),
+                    words=stats.words,
+                )
 
     def _refresh_bookmark_button(self) -> None:
         has_bookmark = bool(
@@ -193,13 +204,22 @@ class MainWindow(QMainWindow):
 
     # --- Недавние книги и автопродолжение ---------------------------------------
 
-    def _record_recent_book(self, filepath: str) -> None:
+    def _record_recent_book(
+        self, filepath: str, chapters: int | None = None, words: int | None = None
+    ) -> None:
         recent = self._config.get("recent_books")
         paths = [p for p in recent if isinstance(p, str) and p != filepath] if isinstance(recent, list) else []
         paths.insert(0, filepath)
-        self._config.set_many(
-            {"recent_books": paths[:10], "last_book": filepath}
-        )
+        values: dict[str, object] = {
+            "recent_books": paths[:10],
+            "last_book": filepath,
+        }
+        if chapters is not None:
+            meta = self._config.get("book_meta")
+            book_meta = dict(meta) if isinstance(meta, dict) else {}
+            book_meta[filepath] = {"chapters": chapters, "words": words}
+            values["book_meta"] = book_meta
+        self._config.set_many(values)
         self._refresh_recent_books()
 
     def _refresh_recent_books(self) -> None:
@@ -209,10 +229,21 @@ class MainWindow(QMainWindow):
         recent = self._config.get("recent_books")
         if not isinstance(recent, list):
             return
+        meta = self._config.get("book_meta")
+        meta = meta if isinstance(meta, dict) else {}
         for path in recent:
             if not isinstance(path, str):
                 continue
-            item = QListWidgetItem(Path(path).name or path)
+            label = Path(path).name or path
+            bookmark = self._config.get_bookmark(path)
+            entry = meta.get(path)
+            if bookmark and isinstance(entry, dict) and entry.get("chapters"):
+                try:
+                    chapter = int(bookmark.get("chapter", 0)) + 1
+                    label += f" — глава {chapter} из {entry['chapters']}"
+                except (TypeError, ValueError):
+                    pass
+            item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, path)
             item.setToolTip(path)
             self.recent_books_list.addItem(item)
@@ -276,9 +307,7 @@ class MainWindow(QMainWindow):
         позиция при этом сохраняется в закладку), аналитику закрыть."""
         self.apply_theme()
         self._dispose_reader()
-        if self._analytics_window is not None:
-            self._analytics_window.close()
-            self._analytics_window = None
+        self._dispose_analytics()
         self.statusBar().showMessage("Настройки сохранены")
 
     def _dispose_reader(self) -> None:
@@ -292,7 +321,21 @@ class MainWindow(QMainWindow):
         self._reader_window = None
         self._stack.setCurrentWidget(self.home_page)
 
+    def _dispose_analytics(self) -> None:
+        analytics = self._analytics_window
+        if analytics is None:
+            return
+        self._stack.removeWidget(analytics)
+        analytics.hide()
+        analytics.deleteLater()
+        self._analytics_window = None
+        self._stack.setCurrentWidget(self.home_page)
+
     def _show_home(self) -> None:
+        # Возврат домой: закладка читалки уже сохранена (hideEvent) —
+        # обновим прогресс недавних и видимость кнопки продолжения.
+        self._refresh_recent_books()
+        self._refresh_bookmark_button()
         self._stack.setCurrentWidget(self.home_page)
 
     @property
@@ -300,6 +343,7 @@ class MainWindow(QMainWindow):
         return self._stack.currentWidget() is self.home_page
 
     def _show_reader(self, reader: ReaderWindow) -> ReaderWindow:
+        self._dispose_analytics()
         self._dispose_reader()
         reader.back_requested.connect(self._show_home)
         self._reader_window = reader
@@ -334,6 +378,11 @@ class MainWindow(QMainWindow):
     def open_analytics(self) -> AnalyticsWindow | None:
         if not self._text:
             return None
-        self._analytics_window = AnalyticsWindow(self, self._text, self._config)
-        self._analytics_window.show()
-        return self._analytics_window
+        self._dispose_analytics()
+        self._dispose_reader()
+        analytics = AnalyticsWindow(self, self._text, self._config)
+        analytics.back_requested.connect(self._show_home)
+        self._analytics_window = analytics
+        self._stack.addWidget(analytics)
+        self._stack.setCurrentWidget(analytics)
+        return analytics

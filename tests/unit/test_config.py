@@ -17,6 +17,8 @@ def test_defaults_created_on_first_run(tmp_path):
     assert manager.get("reading_mode") == "chapters"
     assert manager.get("recent_books") == []
     assert manager.get("last_book") is None
+    assert manager.get("book_typography") == {}
+    assert manager.get("book_meta") == {}
     assert manager.get("bookmarks") == {}
 
 
@@ -115,3 +117,17 @@ def test_set_many_updates_and_persists(tmp_path):
 def test_fonts_dir_next_to_config(tmp_path):
     manager = ConfigManager(tmp_path / "config.json")
     assert manager.fonts_dir == tmp_path / "fonts"
+
+
+def test_book_typography_roundtrip_merges(tmp_path):
+    path = tmp_path / "config.json"
+    manager = ConfigManager(path)
+    assert manager.get_book_typography("books/a.txt") is None
+    assert manager.get_book_typography(None) is None
+
+    manager.set_book_typography("books/a.txt", {"font_size": 20})
+    merged = manager.set_book_typography("books/a.txt", {"line_spacing": 150})
+
+    assert merged == {"font_size": 20, "line_spacing": 150}
+    assert ConfigManager(path).get_book_typography("books/a.txt") == merged
+    assert ConfigManager(path).get_book_typography("books/b.txt") is None

@@ -32,6 +32,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # и последняя загруженная книга (автопродолжение при запуске).
     "recent_books": [],
     "last_book": None,
+    # Типографика поверх глобальной, на книгу: {путь: {font_family?, ...}}.
+    "book_typography": {},
+    # Мета недавних книг для домашней страницы: {путь: {chapters, words}}.
+    "book_meta": {},
     "bookmarks": {},
 }
 
@@ -173,6 +177,31 @@ class ConfigManager:
             "yview": y_pos,
         }
         self.save_config()
+
+    def get_book_typography(self, filepath: str | None) -> dict[str, Any] | None:
+        """Типографика книги (font_family/font_size/line_spacing) или None."""
+        if not filepath:
+            return None
+        data = self.config.get("book_typography", {})
+        if not isinstance(data, dict):
+            return None
+        entry = data.get(filepath)
+        return dict(entry) if isinstance(entry, dict) else None
+
+    def set_book_typography(
+        self, filepath: str, values: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Слить значения типографики книги в конфиг; вернуть запись книги."""
+        data = self.config.get("book_typography")
+        if not isinstance(data, dict):
+            data = {}
+            self.config["book_typography"] = data
+        entry = data.get(filepath)
+        merged = dict(entry) if isinstance(entry, dict) else {}
+        merged.update(values)
+        data[filepath] = merged
+        self.save_config()
+        return merged
 
     def get_bookmark(self, filepath: str) -> dict[str, Any] | None:
         bookmarks = self.config.get("bookmarks", {})

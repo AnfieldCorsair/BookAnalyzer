@@ -135,3 +135,19 @@ def test_back_button_returns_home_and_saves_bookmark(qtbot, loaded_window, confi
     bookmark = config.get_bookmark("books/demo.txt")
     assert bookmark is not None
     assert bookmark["chapter"] == 2  # hideEvent сохранил позицию сам
+
+
+def test_per_book_typography_overrides_global(qtbot, loaded_window, config):
+    reader = open_sample_reader(loaded_window)
+    reader.typography_size_slider.setValue(24)
+    assert config.get_book_typography("books/demo.txt") == {
+        "font_family": reader.typography_font_combo.currentText(),
+        "font_size": 24,
+        "line_spacing": reader.typography_line_spacing_spin.value(),
+    }
+
+    config.set("font_size", 10)  # глобальный дефолт теперь другой
+    resumed = loaded_window.open_reader()
+    assert resumed is not None
+    assert resumed.typography_size_spin.value() == 24  # per-book важнее
+    assert resumed.text_area.font().pointSize() == 24
