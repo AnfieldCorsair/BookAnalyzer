@@ -3,8 +3,6 @@
 import re
 from pathlib import Path
 
-import tomllib
-
 import book_analyzer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +11,8 @@ EXPECTED = "1.0.0a1"  # PEP 440: первая альфа для 1.0 (= 1.0.0-alp
 
 def _pyproject_version() -> str:
     try:
+        import tomllib
+
         data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         return str(data["project"]["version"])
     except ModuleNotFoundError:  # Python 3.10: tomllib нет в stdlib
