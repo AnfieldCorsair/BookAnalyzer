@@ -69,6 +69,32 @@ def test_epub_recent_meta_counts_spine_chapters(main_window, tmp_path, config):
     assert meta["chapters"] == 2
 
 
+def test_epub_analytics_uses_spine_chapters(qtbot, main_window, tmp_path):
+    path = write_epub(tmp_path)
+    assert main_window.load_book(str(path)) is True
+    analytics = main_window.open_analytics()
+    assert analytics is not None
+    assert [c.title for c in analytics._chapters] == [
+        "Глава 1. Химик",
+        "Сигнала не было",
+    ]
+
+    analytics.tabs.setCurrentIndex(4)  # «Герои» группирует подсчёты по главам
+    analytics.heroes_edit.setText("Химик, Сигнала")
+    analytics.heroes_run_button.click()
+    rows = {
+        analytics.heroes_table.item(r, 0).text(): (
+            analytics.heroes_table.item(r, 1).text(),
+            analytics.heroes_table.item(r, 2).text(),
+        )
+        for r in range(analytics.heroes_table.rowCount())
+    }
+    assert rows == {
+        "Глава 1. Химик": ("1", "0"),
+        "Сигнала не было": ("0", "1"),
+    }
+
+
 def test_broken_epub_shows_error_and_loads_nothing(
     qtbot, main_window, tmp_path, monkeypatch
 ):
