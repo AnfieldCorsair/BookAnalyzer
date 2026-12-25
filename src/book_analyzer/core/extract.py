@@ -24,9 +24,9 @@ from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
 
-from .epub import EpubError, epub_to_text, parse_epub
-from .fb2 import Fb2Error, fb2_to_text, is_fb2_bytes, parse_fb2
-from .models import Chapter
+from .epub import EpubError, parse_epub
+from .fb2 import Fb2Error, is_fb2_bytes, parse_fb2
+from .models import Chapter, join_chapters_with_spans
 from .text_io import decode_book_bytes
 
 __all__ = [
@@ -76,6 +76,9 @@ class ExtractedDocument:
     chapters: tuple[Chapter, ...] | None = None
     title: str = ""
     author: str = ""
+    # Спаны тел глав в ``text``, построенные при извлечении (#21) — поиск
+    # по папке не ищет подстроку тела в склеенном тексте задним числом.
+    chapter_spans: tuple[tuple[int, int], ...] | None = None
 
 
 def classify_text_name(name: str) -> str | None:
@@ -123,9 +126,13 @@ class _HTMLTextParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        self.title_parts: list[str] = []
         self._skip_depth = 0
+        self._in_title = False
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag == "title":
+            self._in_title = True
         if tag in _HTML_SKIP:
             self._skip_depth += 1
             return
@@ -135,6 +142,8 @@ class _HTMLTextParser(HTMLParser):
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
         if tag in _HTML_SKIP:
             if self._skip_depth:
                 self._skip_depth -= 1
@@ -145,19 +154,27 @@ class _HTMLTextParser(HTMLParser):
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title_parts.append(data)
         if not self._skip_depth:
             self.parts.append(data)
 
 
 def html_to_text(html_text: str) -> str:
     """Текст HTML построчно; script/style/``<head>`` пропускаются."""
+    return _html_text_and_title(html_text)[0]
+
+
+def _html_text_and_title(html_text: str) -> tuple[str, str]:
+    """(текст, title из ``<head>``) — заголовок страницы идёт в метаданные (#21)."""
     parser = _HTMLTextParser()
     parser.feed(html_text)
     parser.close()
     lines = [
         re.sub(r"\s+", " ", line).strip() for line in "".join(parser.parts).splitlines()
     ]
-    return "\n".join(line for line in lines if line)
+    title = " ".join("".join(parser.title_parts).split())
+    return "\n".join(line for line in lines if line), title
 
 
 def _looks_like_html(text: str) -> bool:
@@ -240,7 +257,31 @@ def _paragraph_text(elem: ElementTree.Element, skip: set[str]) -> str:
     return "".join(parts).strip()
 
 
+def _word_part_paragraphs(raw: bytes, skip: set[str]) -> list[str]:
+    """Абзацы одной word/-части; битый XML даёт пустой список, а не ошибку."""
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError:
+        return []
+    return [
+        text
+        for elem in root.iter()
+        if _localname(elem.tag) == "p"
+        for text in [_paragraph_text(elem, skip)]
+        if text
+    ]
+
+
 def _docx_to_text(data: bytes) -> str:
+    """Текст DOCX: тело, затем колонтитулы, сноски и концевые сноски.
+
+    Заголовки/нижние колонтитулы (word/header*.xml, word/footer*.xml) и
+    сноски (word/footnotes.xml, endnotes.xml) — отдельные части пакета;
+    их абзацы добавляются после тела отдельными строками (#21), чтобы
+    поисковый текст был полным. Текстовые поля: код поля (instrText)
+    по-прежнему пропускается, виден результат поля в теле.
+    """
+    skip = {"instrtext", "del", "object"}
     with _zip_archive(data, "DOCX") as archive:
         _check_unpacked_size(archive)
         names = {name.casefold(): name for name in archive.namelist()}
@@ -248,17 +289,31 @@ def _docx_to_text(data: bytes) -> str:
         if member is None:
             raise ExtractError("DOCX: нет word/document.xml")
         raw = archive.read(member)
+        extra_parts = [
+            names[key]
+            for key in sorted(names)
+            if re.fullmatch(r"word/(header|footer)\d*\.xml", key)
+        ] + [names[key] for key in ("word/footnotes.xml", "word/endnotes.xml") if key in names]
+        extra_raws = []
+        for part in extra_parts:
+            try:
+                extra_raws.append(archive.read(part))
+            except (KeyError, OSError, RuntimeError):
+                continue
     try:
         root = ElementTree.fromstring(raw)
     except ElementTree.ParseError as exc:
         raise ExtractError(f"DOCX: битый document.xml: {exc}") from exc
-    skip = {"instrtext", "del", "object"}
     paragraphs = [
-        _paragraph_text(elem, skip)
+        text
         for elem in root.iter()
         if _localname(elem.tag) == "p"
+        for text in [_paragraph_text(elem, skip)]
+        if text
     ]
-    return "\n".join(p for p in paragraphs if p)
+    for extra in extra_raws:
+        paragraphs.extend(_word_part_paragraphs(extra, skip))
+    return "\n".join(paragraphs)
 
 
 def _odt_to_text(data: bytes) -> str:
@@ -274,12 +329,27 @@ def _odt_to_text(data: bytes) -> str:
     except ElementTree.ParseError as exc:
         raise ExtractError(f"ODT: битый content.xml: {exc}") from exc
     skip = {"note"}
+    notes = [elem for elem in root.iter() if _localname(elem.tag) == "note"]
+    # Элементы внутри сносок основным проходом не собираем (придут строками ниже).
+    inside_notes = {id(elem) for note in notes for elem in note.iter()}
     paragraphs = [
-        _paragraph_text(elem, skip)
+        text
         for elem in root.iter()
-        if _localname(elem.tag) in ("p", "h")
+        if _localname(elem.tag) in ("p", "h") and id(elem) not in inside_notes
+        for text in [_paragraph_text(elem, skip)]
+        if text
     ]
-    return "\n".join(p for p in paragraphs if p)
+    # Сноски: тела note (без note-citation) — отдельными строками в конце (#21).
+    for note in notes:
+        note_texts = [
+            _paragraph_text(elem, set())
+            for elem in note.iter()
+            if _localname(elem.tag) in ("p", "h")
+        ]
+        joined = " ".join(text for text in note_texts if text)
+        if joined:
+            paragraphs.append(joined)
+    return "\n".join(paragraphs)
 
 
 # ---------------------------------------------------------------------------
@@ -438,12 +508,14 @@ def _epub_document(data: bytes) -> ExtractedDocument:
         book = parse_epub(data)
     except EpubError as exc:
         raise ExtractError(str(exc)) from exc
+    text, spans = join_chapters_with_spans(book.chapters)
     return ExtractedDocument(
-        text=epub_to_text(book),
+        text=text,
         format="epub",
         chapters=book.chapters,
         title=book.title,
         author=book.author,
+        chapter_spans=spans,
     )
 
 
@@ -452,50 +524,117 @@ def _fb2_document(data: bytes) -> ExtractedDocument:
         book = parse_fb2(data)
     except Fb2Error as exc:
         raise ExtractError(str(exc)) from exc
+    text, spans = join_chapters_with_spans(book.chapters)
     return ExtractedDocument(
-        text=fb2_to_text(book),
+        text=text,
         format="fb2",
         chapters=book.chapters,
         title=book.title,
         author=book.author,
+        chapter_spans=spans,
     )
 
 
-_MD_HEADING = re.compile(r"^#{1,2}\s+(.*\S)\s*$")
+_MD_HEADING = re.compile(r"^#{1,3}\s+(.*\S)\s*$")
 
 
-def _markdown_chapters(text: str) -> tuple[Chapter, ...] | None:
-    """Главы Markdown по заголовкам ``#``/``##``; без заголовков — None.
+def _markdown_chapters_and_spans(
+    text: str,
+) -> tuple[tuple[Chapter, ...] | None, tuple[tuple[int, int], ...] | None]:
+    """Главы Markdown по заголовкам ``#``—``###`` и спаны их тел в исходном тексте.
 
     Текст до первого заголовка становится вводной главой «Вступление»,
-    чтобы совпадения в преамбуле тоже имели главу.
+    чтобы совпадения в преамбуле тоже имели главу. Спан главы — от первой
+    строки её тела до конца последней (без завершающего перевода строки),
+    в исходных смещениях текста документа.
     """
     chapters: list[Chapter] = []
-    title: str | None = None
-    buffer: list[str] = []
+    spans: list[tuple[int, int]] = []
+    current_title: str | None = None
+    buffer = []
+    content_start: int | None = None
+    content_end = 0
+    offset = 0
     seen_heading = False
 
-    def flush() -> None:
-        nonlocal title, buffer
-        if title is not None:
-            chapters.append(Chapter(title, "\n".join(buffer)))
-        title, buffer = None, []
+    def finish() -> None:
+        nonlocal current_title, buffer, content_start, content_end
+        if current_title is not None:
+            chapters.append(Chapter(current_title, "\n".join(buffer)))
+            spans.append((content_start or content_end, content_end))
+        current_title, buffer, content_start, content_end = None, [], None, 0
 
-    for line in text.splitlines():
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        line_start = offset
+        offset += len(raw_line)
         match = _MD_HEADING.match(line)
         if match:
             if not seen_heading and any(part.strip() for part in buffer):
                 chapters.append(Chapter("Вступление", "\n".join(buffer)))
-                buffer = []
+                spans.append((0, content_end))
             else:
-                flush()
+                finish()
             seen_heading = True
-            title = match.group(1).strip().rstrip("#").strip()
+            current_title = match.group(1).strip().rstrip("#").strip()
+            buffer, content_start, content_end = [], None, line_start
         else:
+            if current_title is not None or not seen_heading:
+                if content_start is None:
+                    content_start = line_start
+                content_end = line_start + len(line)
             buffer.append(line)
     if seen_heading:
-        flush()
-    return tuple(chapters) if seen_heading and chapters else None
+        finish()
+    if seen_heading and chapters:
+        return tuple(chapters), tuple(spans)
+    return None, None
+
+
+def _markdown_chapters(text: str) -> tuple[Chapter, ...] | None:
+    return _markdown_chapters_and_spans(text)[0]
+
+
+def _zip_mimetype(data: bytes) -> str:
+    """Содержимое служебного mimetype-члена ZIP (EPUB), пусто при отсутствии."""
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.filename.casefold() == "mimetype":
+                    return archive.read(info.filename).decode("ascii", "ignore").strip()
+    except (zipfile.BadZipFile, KeyError, OSError, RuntimeError):
+        return ""
+    return ""
+
+
+def _extract_zip_by_members(
+    data: bytes, fmt: str | None
+) -> ExtractedDocument:
+    """Диспетч ZIP по членам архива, а не по расширению имени (#21).
+
+    Приоритет содержимого: .fb2 внутри → word/document.xml (DOCX) →
+    mimetype application/epub+zip или META-INF/container.xml (EPUB) →
+    content.xml (ODT). Неопознанный ZIP пробует парсер по имени файла,
+    иначе — EPUB-диагностику, как раньше.
+    """
+    members = _zip_member_names(data)
+    if any(name.endswith(".fb2") for name in members):
+        return _fb2_document(data)
+    if "word/document.xml" in members:
+        return ExtractedDocument(text=_docx_to_text(data), format="docx")
+    if _zip_mimetype(data).casefold().startswith("application/epub+zip") or (
+        "meta-inf/container.xml" in members
+    ):
+        return _epub_document(data)
+    if "content.xml" in members:
+        return ExtractedDocument(text=_odt_to_text(data), format="odt")
+    if fmt == "docx":
+        return ExtractedDocument(text=_docx_to_text(data), format="docx")
+    if fmt == "odt":
+        return ExtractedDocument(text=_odt_to_text(data), format="odt")
+    if fmt == "fb2":
+        return _fb2_document(data)
+    return _epub_document(data)
 
 
 def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
@@ -507,6 +646,8 @@ def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
     текстовое декодирование с автоопределением кодировки (как книги).
     """
     fmt = classify_text_name(name)
+    if data[:2] == b"PK":  # все ZIP-форматы различаются по членам архива
+        return _extract_zip_by_members(data, fmt)
     if fmt == "fb2" or is_fb2_bytes(data):
         return _fb2_document(data)
     if fmt == "docx":
@@ -515,28 +656,22 @@ def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
         return ExtractedDocument(text=_odt_to_text(data), format="odt")
     if fmt == "epub":
         return _epub_document(data)
-    if data[:2] == b"PK":  # неверно названный ZIP-документ
-        members = _zip_member_names(data)
-        if "word/document.xml" in members:
-            return ExtractedDocument(text=_docx_to_text(data), format="docx")
-        if "content.xml" in members and "meta-inf/container.xml" not in members:
-            return ExtractedDocument(text=_odt_to_text(data), format="odt")
-        return _epub_document(data)
     if fmt == "rtf" or data.lstrip()[:6] == b"{\\rtf":
         return ExtractedDocument(text=rtf_to_text(data), format="rtf")
     if fmt == "html":
-        return ExtractedDocument(
-            text=html_to_text(_decode_markup_bytes(data)), format="html"
-        )
+        html_text, html_title = _html_text_and_title(_decode_markup_bytes(data))
+        return ExtractedDocument(text=html_text, format="html", title=html_title)
     if fmt == "md":
         text = _reject_binary(_decode_markup_bytes(data))
+        md_chapters, md_spans = _markdown_chapters_and_spans(text)
         return ExtractedDocument(
-            text=text, format="md", chapters=_markdown_chapters(text)
+            text=text, format="md", chapters=md_chapters, chapter_spans=md_spans
         )
     text = decode_book_bytes(data)
     _reject_binary(text)
     if fmt is None and _looks_like_html(text):
-        return ExtractedDocument(text=html_to_text(text), format="html")
+        html_text, html_title = _html_text_and_title(text)
+        return ExtractedDocument(text=html_text, format="html", title=html_title)
     return ExtractedDocument(text=text, format=fmt or "txt")
 
 

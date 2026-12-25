@@ -215,6 +215,7 @@ class ReaderWindow(QWidget):
         start_yview: float = 0.0,
         *,
         chapters: list[Chapter] | None = None,
+        chapter_spans: list[tuple[int, int]] | tuple[tuple[int, int], ...] | None = None,
         reading_store: ReadingStore | None = None,
     ) -> None:
         super().__init__(parent)
@@ -240,6 +241,11 @@ class ReaderWindow(QWidget):
         # Устойчивые идентификаторы: книга — хэш содержимого, главы —
         # chapter_id источника (EPUB spine href; у .txt — txt:<заголовок>#<номер>).
         self._book_id = book_id_for_path(filepath) if filepath else ""
+        self._extraction_spans = (
+            list(chapter_spans)
+            if chapter_spans and len(chapter_spans) == len(self._chapters)
+            else None
+        )
         self._chapter_ids: list[str] = [c.chapter_id for c in self._chapters]
         self._current_index = 0
         self._loading = False
@@ -2047,9 +2053,15 @@ class ReaderWindow(QWidget):
             text_query,
             case_sensitive=effective_case,
             whole_word=effective_whole,
+            spans=self._extraction_spans,
         )
         self._search_hits = hits
-        self._search_spans = chapter_spans(self._full_text, self._chapters)
+        # Спаны из извлечения (#21) — точные; иначе прежний подстрочный поиск.
+        self._search_spans = (
+            list(self._extraction_spans)
+            if self._extraction_spans is not None
+            else chapter_spans(self._full_text, self._chapters)
+        )
         self._populate_search_results(hits, text_query)
         self.search_results_panel.setVisible(True)
         return hits

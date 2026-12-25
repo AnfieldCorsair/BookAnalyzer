@@ -24,7 +24,7 @@ from io import BytesIO
 from xml.etree import ElementTree
 
 from .epub import MAX_COVER_SIZE
-from .models import Chapter
+from .models import Chapter, join_chapters_with_spans
 
 # Суммарный распакованный размер разумной книги; защита от zip-бомб.
 MAX_FB2_UNPACKED_SIZE = 256 * 1024 * 1024
@@ -373,4 +373,4 @@ def parse_fb2(data: bytes) -> Fb2Book:
 
 def fb2_to_text(book: Fb2Book) -> str:
     """Склеить главы в единый текст (для статистики/аналитики)."""
-    return "\n\n".join(f"{c.title}\n\n{c.content}" for c in book.chapters)
+    return join_chapters_with_spans(book.chapters)[0]

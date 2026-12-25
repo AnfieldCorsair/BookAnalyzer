@@ -281,12 +281,14 @@ def test_extract_markdown_chapters_by_headings():
     doc = extract_document(md.encode(), "notes.md")
     assert doc.format == "md"
     assert doc.chapters is not None
+    # #21: ### теперь тоже заголовок главы.
     assert [c.title for c in doc.chapters] == [
         "Вступление",
         "Глава первая",
+        "Подраздел",
         "Глава вторая",
     ]
-    assert "Подраздел" in doc.chapters[1].content  # ### остаётся в теле главы
+    assert doc.chapters[2].content == "текст подраздела"  # ### — своя глава (#21)
     assert extract_document(b"plain\ntext\n", "nohead.md").chapters is None
 
 
@@ -300,3 +302,119 @@ def test_search_folder_md_hit_has_chapter():
         result = search_folder(tmp, "сигнал")
         assert result.total_matches == 1
         assert result.hits[0].chapter_title == "Глава окна"
+
+
+# --- #21: ZIP-диспетч по членам, колонтитулы/сноски, HTML title, спаны ---------
+
+
+def test_zip_dispatch_by_members_not_filename():
+    epub_bytes = _epub_with_signal()
+    docx_bytes = _docx_bytes(["Абзац из ворда"])
+    odt_bytes = _odt_bytes(["Абзац из odt"])
+
+    # Имена врут, члены архива — нет.
+    assert extract_document(epub_bytes, "book.docx").format == "epub"
+    assert extract_document(docx_bytes, "book.epub").format == "docx"
+    assert extract_document(odt_bytes, "book.epub").format == "odt"
+    assert extract_document(make_fb2_zip_bytes(), "book.docx").format == "fb2"
+    # Без имени тоже распознаётся по содержимому.
+    assert extract_document(epub_bytes, "archive").format == "epub"
+    assert extract_document(docx_bytes, "").format == "docx"
+
+
+def test_docx_headers_footers_and_footnotes_as_lines():
+    body = (
+        '<?xml version="1.0"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>Основной текст</w:t></w:r></w:p></w:body></w:document>"
+    )
+    def part(text):
+        return (
+            '<?xml version="1.0"?>'
+            '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"
+        )
+    data = _zip_bytes(
+        {
+            "word/document.xml": body,
+            "word/header1.xml": part("Шапка документа"),
+            "word/footer1.xml": part("Подвал документа"),
+            "word/footnotes.xml": part("Текст сноски"),
+        }
+    )
+    doc = extract_document(data, "doc.docx")
+    lines = doc.text.splitlines()
+    assert lines[0] == "Основной текст"
+    assert "Шапка документа" in lines
+    assert "Подвал документа" in lines
+    assert "Текст сноски" in lines
+
+
+def test_odt_notes_as_separate_lines_not_inline():
+    xml = (
+        '<?xml version="1.0"?>'
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+        "<office:body><office:text>"
+        "<text:p>Основная строка"
+        '<text:note text:id="ftn1" text:note-class="footnote">'
+        '<text:note-citation>1</text:note-citation>'
+        "<text:note-body><text:p>текст сноски</text:p></text:note-body>"
+        "</text:note>"
+        " с продолжением</text:p>"
+        "</office:text></office:body></office:document-content>"
+    )
+    doc = extract_document(_zip_bytes({"content.xml": xml}), "doc.odt")
+    lines = doc.text.splitlines()
+    assert lines[0] == "Основная строка с продолжением"
+    assert "текст сноски" in lines
+    assert doc.text.count("текст сноски") == 1  # без дубля в основной строке
+
+
+def test_html_title_from_head_into_metadata():
+    html = (
+        "<html><head><title>Секретный заголовок</title></head>"
+        "<body><p>Тело страницы</p></body></html>"
+    )
+    doc = extract_document(html.encode(), "page.html")
+    assert doc.title == "Секретный заголовок"
+    assert "Секретный заголовок" not in doc.text
+    # Распознавание по содержимому без расширения — тоже с title.
+    sniffed = extract_document(html.encode(), "page")
+    assert sniffed.format == "html" and sniffed.title == "Секретный заголовок"
+
+
+def test_markdown_triple_hash_headings_and_spans():
+    text = "Преамбула\n# Глава\nТекст один\n### Подраздел\nТекст подраздела\n"
+    doc = extract_document(text.encode(), "notes.md")
+    assert doc.chapters is not None and doc.chapter_spans is not None
+    assert [c.title for c in doc.chapters] == ["Вступление", "Глава", "Подраздел"]
+    for chapter, (start, end) in zip(doc.chapters, doc.chapter_spans):
+        assert doc.text[start:end] == chapter.content, chapter.title
+
+
+def test_extraction_spans_exact_for_epub_and_fb2():
+    epub = extract_document(_epub_with_signal(), "book.epub")
+    assert epub.chapter_spans is not None and epub.chapters is not None
+    assert len(epub.chapter_spans) == len(epub.chapters)
+    for chapter, (start, end) in zip(epub.chapters, epub.chapter_spans):
+        assert epub.text[start:end] == chapter.content
+
+    fb2 = extract_document(make_fb2_bytes(), "book.fb2")
+    assert fb2.chapter_spans is not None and fb2.chapters is not None
+    for chapter, (start, end) in zip(fb2.chapters, fb2.chapter_spans):
+        assert fb2.text[start:end] == chapter.content
+
+
+def test_search_in_book_with_extraction_spans_duplicate_bodies(tmp_path):
+    epub_bytes = make_epub_bytes(
+        {
+            "a.xhtml": xhtml("<h1>Первая</h1><p>одинаковый текст</p>"),
+            "b.xhtml": xhtml("<h1>Вторая</h1><p>одинаковый текст</p>"),
+        }
+    )
+    (tmp_path / "dup.epub").write_bytes(epub_bytes)
+    result = search_folder(tmp_path, "одинаковый")
+    hits = [h for h in result.hits]
+    assert [h.chapter_index for h in hits] == [0, 1]
+    assert [h.chapter_title for h in hits] == ["Первая", "Вторая"]

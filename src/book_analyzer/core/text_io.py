@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .epub import EpubError, epub_to_text, extract_cover, is_epub_bytes, parse_epub
 from .fb2 import Fb2Error, fb2_to_text, is_fb2_bytes, parse_fb2
-from .models import Chapter
+from .models import Chapter, join_chapters_with_spans
 
 __all__ = [
     "EncodingDetection",
@@ -47,6 +47,8 @@ class LoadedBook:
     author: str = ""
     cover: tuple[bytes, str] | None = None
     size_bytes: int = 0
+    # Спаны тел глав в ``text``, построенные при склейке (#21); None — не строились.
+    chapter_spans: tuple[tuple[int, int], ...] | None = None
 
 
 def book_id_for_bytes(data: bytes) -> str:
@@ -332,8 +334,9 @@ def read_book_full_detailed(path: str | Path) -> LoadedBook:
     book_id = book_id_for_bytes(data)
     if is_fb2_bytes(data):
         fb2 = parse_fb2(data)
+        fb2_text, fb2_spans = join_chapters_with_spans(fb2.chapters)
         return LoadedBook(
-            text=fb2_to_text(fb2),
+            text=fb2_text,
             chapters=list(fb2.chapters),
             book_id=book_id,
             format="fb2",
@@ -341,11 +344,13 @@ def read_book_full_detailed(path: str | Path) -> LoadedBook:
             author=fb2.author,
             cover=fb2.cover,
             size_bytes=len(data),
+            chapter_spans=fb2_spans,
         )
     if is_epub_bytes(data):
         book = parse_epub(data)
+        epub_text, epub_spans = join_chapters_with_spans(book.chapters)
         return LoadedBook(
-            text=epub_to_text(book),
+            text=epub_text,
             chapters=list(book.chapters),
             book_id=book_id,
             format="epub",
@@ -353,6 +358,7 @@ def read_book_full_detailed(path: str | Path) -> LoadedBook:
             author=book.author,
             cover=extract_cover(data),
             size_bytes=len(data),
+            chapter_spans=epub_spans,
         )
     return LoadedBook(
         text=decode_book_bytes(data),

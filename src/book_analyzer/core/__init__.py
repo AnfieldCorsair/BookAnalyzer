@@ -95,6 +95,7 @@ from .models import (
     Repetition,
     SentenceInfo,
     WordCount,
+    join_chapters_with_spans,
     sentence_preview,
 )
 from .reading import (
@@ -227,6 +228,7 @@ __all__ = [
     "is_supported_text_name",
     "iter_book_files",
     "iter_searchable_files",
+    "join_chapters_with_spans",
     "longest_sentences",
     "parse_epub",
     "parse_fb2",

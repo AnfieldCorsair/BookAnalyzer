@@ -204,18 +204,26 @@ def search_in_book(
     whole_word: bool = False,
     context: int = 80,
     limit: int | None = None,
+    spans: Sequence[tuple[int, int]] | None = None,
 ) -> list[BookSearchHit]:
-    """Совпадения в тексте книги с привязкой к главе (для прыжка в читалке)."""
+    """Совпадения в тексте книги с привязкой к главе (для прыжка в читалке).
+
+    ``spans`` — готовые спаны из извлечения (#21): если переданы и совпадают
+    числом с главами, подстрочный поиск spans не выполняется.
+    """
     pattern = _compile_pattern(
         query, case_sensitive=case_sensitive, whole_word=whole_word
     )
     cap = limit if limit is not None else 1 << 62
     matches, _ = _find_in_text(text, pattern, context, cap)
-    spans = chapter_spans(text, chapters) if chapters else None
+    if spans is not None and chapters and len(spans) == len(chapters):
+        resolved_spans: list[tuple[int, int]] | None = list(spans)
+    else:
+        resolved_spans = chapter_spans(text, chapters) if chapters else None
     starts = _line_starts(text)
     hits: list[BookSearchHit] = []
     for match in matches:
-        index = _chapter_at(spans, match.offset) if spans else None
+        index = _chapter_at(resolved_spans, match.offset) if resolved_spans else None
         hits.append(
             BookSearchHit(
                 offset=match.offset,
@@ -243,7 +251,10 @@ def _document_hits(
         # означает «заголовков не нашлось» — тогда главу не приписываем.
         split = split_chapters(doc.text, chapter_keyword)
         chapters = split if len(split) > 1 else None
-    spans = chapter_spans(doc.text, chapters) if chapters else None
+    if doc.chapter_spans and chapters and len(doc.chapter_spans) == len(chapters):
+        spans = list(doc.chapter_spans)  # построены при извлечении (#21)
+    else:
+        spans = chapter_spans(doc.text, chapters) if chapters else None
     starts = _line_starts(doc.text)
     matches, total = _find_in_text(doc.text, pattern, context, cap)
     hits: list[SearchHit] = []
