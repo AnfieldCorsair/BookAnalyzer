@@ -11,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -109,7 +110,7 @@ class AnalyticsWindow(QWidget):
     """Страница «Лаборатории текста» по уже загруженному тексту книги."""
 
     back_requested = Signal()
-    word_activated = Signal(str)  # слово из топа частот -> поиск в читалке
+    word_activated = Signal(str, bool)  # слово из топа частот -> поиск в читалке (слово, точная форма)
 
     def __init__(
         self,
@@ -186,9 +187,22 @@ class AnalyticsWindow(QWidget):
         words_tab.setObjectName("wordsTab")
         words_layout = QVBoxLayout(words_tab)
         self.words_table = _read_only_table("wordsTable", ["Слово", "Кол-во"], stretch_column=0)
-        self.words_table.setToolTip("Двойной клик по слову — найти его в книге")
-        self.words_table.itemDoubleClicked.connect(self._on_word_double_clicked)
+        self.words_table.setToolTip("Клик по слову — найти его в книге")
+        self.words_table.itemClicked.connect(self._on_word_clicked)
         words_layout.addWidget(self.words_table)
+        # #22: одиночный клик вместо двойного; опция точной формы (целое слово)
+        # против подстроки (все словоформы) — запоминается в конфиге.
+        self.exact_word_box = QCheckBox("Точная форма слова")
+        self.exact_word_box.setObjectName("analyticsExactWordBox")
+        self.exact_word_box.setToolTip(
+            "Находить только точную форму слова (целиком), а не все словоформы с этим корнем"
+        )
+        saved_exact = self._config.get("analytics_word_exact")
+        self.exact_word_box.setChecked(True if saved_exact is None else bool(saved_exact))
+        self.exact_word_box.toggled.connect(
+            lambda checked: self._config.set("analytics_word_exact", bool(checked))
+        )
+        words_layout.addWidget(self.exact_word_box)
         self.tabs.addTab(words_tab, "Слова")
 
         # Вкладка «Предложения»
@@ -305,9 +319,11 @@ class AnalyticsWindow(QWidget):
 
     # --- Действия ------------------------------------------------------------
 
-    def _on_word_double_clicked(self, item) -> None:
+    def _on_word_clicked(self, item) -> None:
         if item is not None:
-            self.word_activated.emit(item.text())
+            self.word_activated.emit(
+                item.text(), self.exact_word_box.isChecked()
+            )
 
     def _on_sentence_selected(self) -> None:
         rows = self.sentences_table.selectionModel().selectedRows()

@@ -418,3 +418,58 @@ def test_search_in_book_with_extraction_spans_duplicate_bodies(tmp_path):
     hits = [h for h in result.hits]
     assert [h.chapter_index for h in hits] == [0, 1]
     assert [h.chapter_title for h in hits] == ["Первая", "Вторая"]
+
+
+# --- #22: постраничный поиск, точный счётчик, границы целого слова ------------
+
+
+def test_search_in_book_paging_and_exact_count():
+    from book_analyzer.core import count_in_book
+
+    text = "сигнал " * 10
+    chapters = [Chapter("Глава", text)]
+    page1 = search_in_book(text, chapters, "сигнал", limit=3)
+    page2 = search_in_book(text, chapters, "сигнал", limit=3, offset=3)
+    page3 = search_in_book(text, chapters, "сигнал", limit=3, offset=9)
+    assert [h.offset for h in page1] == [0, 7, 14]
+    assert [h.offset for h in page2] == [21, 28, 35]
+    assert [h.offset for h in page3] == [63]
+    assert count_in_book(text, "сигнал") == 10
+    assert count_in_book(text, "СИГНАЛ") == 10
+    assert count_in_book(text, "СИГНАЛ", case_sensitive=True) == 0
+    assert count_in_book(text, "сигна") == 10  # подстрока без whole_word
+    assert count_in_book(text, "сигна", whole_word=True) == 0
+
+
+def test_whole_word_boundaries_hyphens_apostrophes_unicode():
+    def found(text, query):
+        return len(search_in_text(text, query, whole_word=True))
+
+    # Дефис и тире — границы слова: обе части составного слова находятся.
+    assert found("мама-мыла раму", "мама") == 1
+    assert found("мама-мыла", "мыла") == 1
+    assert found("слово-слово", "слово") == 2
+    assert found("слово-нибудь", "слово") == 1
+    assert found("naïve—really", "naïve") == 1
+    assert found("мама-мыла", "мама-мыла") == 1  # составное слово целиком
+
+    # Апостроф внутри слова — часть слова; в конце запроса — допустим.
+    assert found("don't do it", "don't") == 1
+    assert found("words' end", "words'") == 1
+    assert found("l'amour propre", "l'amour") == 1
+
+    # Пунктуация вокруг слова границу не ломает.
+    assert found("слово, другое. слово!", "слово") == 2
+    assert found("«слово»", "слово") == 1
+    assert found("(слово)", "слово") == 1
+
+    # Буквы (в т.ч. не-ASCII), цифры и подчёркивание границу блокируют.
+    assert found("подслово", "слово") == 0
+    assert found("слово2", "слово") == 0
+    assert found("_слово", "слово") == 0
+    assert found("café au lait", "café") == 1
+    assert found("caféine", "café") == 0
+    assert found("приветствую", "привет") == 0
+
+    # Без whole_word подстрока ищется как раньше.
+    assert len(search_in_text("подслово", "слово")) == 1
