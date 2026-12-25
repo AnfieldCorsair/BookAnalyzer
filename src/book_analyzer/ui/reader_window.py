@@ -25,6 +25,7 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPalette,
     QPixmap,
+    QPointingDevice,
     QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
@@ -93,6 +94,66 @@ def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
     if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
         return forms[1]
     return forms[2]
+
+
+# Горячие клавиши читалки (#26): действие -> последовательности по умолчанию
+# (PortableText). Пользовательские переопределения — конфиг reader_shortcuts;
+# пустой список у действия отключает его, «Сбросить» в настройках возвращает
+# дефолты. Редактор живёт в SettingsDialog и импортирует эту карту.
+# NB: строки — PortableText-имена Qt (PgDown, Ctrl++): развернутые «PageDown»/
+# «Ctrl+Plus» QKeySequence не парсит и даёт пустую последовательность.
+READER_SHORTCUT_DEFAULTS: dict[str, list[str]] = {
+    "page_forward": ["Space", "PgDown", "Right"],
+    "page_backward": ["Shift+Space", "PgUp", "Left"],
+    "first_chapter": ["Home"],
+    "last_chapter": ["End"],
+    "toggle_focus": ["F11"],
+    "font_larger": ["Ctrl++", "Ctrl+="],
+    "font_smaller": ["Ctrl+-"],
+}
+
+READER_SHORTCUT_LABELS: dict[str, str] = {
+    "page_forward": "Страница вперёд",
+    "page_backward": "Страница назад",
+    "first_chapter": "Первая глава",
+    "last_chapter": "Последняя глава",
+    "toggle_focus": "Фокус-режим",
+    "font_larger": "Шрифт крупнее",
+    "font_smaller": "Шрифт мельче",
+}
+
+
+def _normalize_sequence_text(text: str) -> str:
+    """Последовательность из строки — в каноничный PortableText (или пусто)."""
+    sequence = QKeySequence(text)
+    return sequence.toString(QKeySequence.SequenceFormat.PortableText)
+
+
+def _event_sequence_text(key: int, modifiers) -> str:
+    """Событие ключа → PortableText для сверки с картой шорткатов."""
+    modifier_value = getattr(modifiers, "value", modifiers) or 0
+    sequence = QKeySequence(int(key) | int(modifier_value))
+    return sequence.toString(QKeySequence.SequenceFormat.PortableText)
+
+
+def load_reader_shortcuts(config: ConfigManager) -> dict[str, set[str]]:
+    """Действие → множество каноничных последовательностей (конфиг поверх дефолтов)."""
+    raw = config.get("reader_shortcuts")
+    result: dict[str, set[str]] = {}
+    for action, defaults in READER_SHORTCUT_DEFAULTS.items():
+        configured = raw.get(action) if isinstance(raw, dict) else None
+        if isinstance(configured, list):
+            values = configured  # пустой список — действие отключено
+        else:
+            values = defaults
+        result[action] = {
+            normalized
+            for item in values
+            if isinstance(item, str)
+            for normalized in [_normalize_sequence_text(item)]
+            if normalized
+        }
+    return result
 
 
 def _now_iso() -> str:
@@ -293,8 +354,12 @@ class ReaderWindow(QWidget):
         self._session_recorded = False
         # Удобства чтения (волна E): автопрокрутка, клик-зоны, бесшовные главы.
         self._autoscroll_speed = self._config_int("autoscroll_speed", 120, 20, 600)
+        self._autoscroll_last_tick: float | None = None
+        self._autoscroll_remainder = 0.0
+        self._shortcuts = load_reader_shortcuts(config)
         _click_zones_raw = self._config.get("click_zones")
         self._click_zones_enabled = True if _click_zones_raw is None else bool(_click_zones_raw)
+        self._click_zone_percent = self._config_int("click_zone_percent", 30, 5, 45)
         self._mouse_pressed = False
         self._click_press: tuple[float, float, float] | None = None
         self._autoscroll_timer = QTimer(self)
@@ -537,20 +602,40 @@ class ReaderWindow(QWidget):
 
     def _build_shortcuts(self) -> None:
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
-        escape.activated.connect(lambda: self._set_focus_mode(False))
-        f11 = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
-        f11.activated.connect(self._toggle_focus_mode)
+        escape.activated.connect(self._escape_shortcut_activated)
+        # Фокус-режим — из настраиваемой карты (#26): по одному QShortcut на
+        # последовательность действия (работает и при фокусе на кнопках).
+        for sequence_text in sorted(self._shortcuts.get("toggle_focus", ())):
+            toggle = QShortcut(QKeySequence(sequence_text), self)
+            toggle.activated.connect(self._toggle_focus_shortcut_activated)
         undo = QShortcut(QKeySequence.StandardKey.Undo, self)
         undo.activated.connect(self._undo_shortcut_activated)
         redo = QShortcut(QKeySequence.StandardKey.Redo, self)
         redo.activated.connect(self._redo_shortcut_activated)
 
+    def _input_has_focus(self) -> bool:
+        """Фокус в поле ввода (не в тексте книги) — горячие клавиши не трогаем (#26)."""
+        focus = self.focusWidget()
+        if focus is None or focus is self.text_area:
+            return False
+        if isinstance(focus, QLineEdit):
+            return True
+        return isinstance(focus, QTextEdit) and not focus.isReadOnly()
+
+    def _escape_shortcut_activated(self) -> None:
+        # В поле ввода Escape — его собственный (снять выделение/отмену),
+        # фокус-режим покидаем только когда ввод не в фокусе.
+        if self._input_has_focus() and not self._focus_mode:
+            return
+        self._set_focus_mode(False)
+
+    def _toggle_focus_shortcut_activated(self) -> None:
+        if not self._input_has_focus():
+            self._toggle_focus_mode()
+
     def _undo_redo_shortcut_allowed(self) -> bool:
         """Ctrl+Z в поле ввода — его собственная отмена текста, не заметок."""
-        focus = self.focusWidget()
-        if isinstance(focus, QLineEdit):
-            return False
-        return not (isinstance(focus, QTextEdit) and not focus.isReadOnly())
+        return not self._input_has_focus()
 
     def _undo_shortcut_activated(self) -> None:
         if self._undo_redo_shortcut_allowed():
@@ -693,10 +778,14 @@ class ReaderWindow(QWidget):
         """Страница вперёд; в режиме глав на конце — следующая глава. False = конец книги."""
         bar = self.text_area.verticalScrollBar()
         if bar.value() >= bar.maximum():
-            if not self._is_continuous() and self._current_index < len(self._chapters) - 1:
+            if self._is_continuous():
+                if not self._materialize_next_unloaded(1):
+                    return False
+            elif self._current_index < len(self._chapters) - 1:
                 self.load_chapter(self._current_index + 1)
                 return True
-            return False
+            else:
+                return False
         bar.setValue(min(bar.maximum(), bar.value() + self._page_step()))
         return True
 
@@ -704,52 +793,56 @@ class ReaderWindow(QWidget):
         """Страница назад; в режиме глав на начале — предыдущая глава (её конец)."""
         bar = self.text_area.verticalScrollBar()
         if bar.value() <= bar.minimum():
-            if not self._is_continuous() and self._current_index > 0:
+            if self._is_continuous():
+                if not self._materialize_next_unloaded(-1):
+                    return False
+            elif self._current_index > 0:
                 self.load_chapter(self._current_index - 1, 1.0)
                 return True
-            return False
+            else:
+                return False
         bar.setValue(max(bar.minimum(), bar.value() - self._page_step()))
         return True
 
     def _handle_reading_key(self, key: int, modifiers) -> bool:
-        """Клавиатура чтения: Space/стрелки — страницы, Home/End — главы, Ctrl± — шрифт."""
-        if modifiers & Qt.KeyboardModifier.ControlModifier:
-            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-                self.typography_size_spin.setValue(self.typography_size_spin.value() + 1)
-                return True
-            if key == Qt.Key.Key_Minus:
-                self.typography_size_spin.setValue(self.typography_size_spin.value() - 1)
-                return True
+        """Клавиатура чтения по настраиваемой карте шорткатов (#26)."""
+        sequence = _event_sequence_text(key, modifiers)
+        if not sequence:
             return False
-        if modifiers & (
-            Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
-        ):
-            return False
-        shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
-        if key == Qt.Key.Key_Home:
+        if sequence in self._shortcuts["font_larger"]:
+            self.typography_size_spin.setValue(self.typography_size_spin.value() + 1)
+            return True
+        if sequence in self._shortcuts["font_smaller"]:
+            self.typography_size_spin.setValue(self.typography_size_spin.value() - 1)
+            return True
+        if sequence in self._shortcuts["toggle_focus"]:
+            self._toggle_focus_mode()
+            return True
+        if sequence in self._shortcuts["first_chapter"]:
             self.load_chapter(0)
             return True
-        if key == Qt.Key.Key_End:
+        if sequence in self._shortcuts["last_chapter"]:
             self.load_chapter(len(self._chapters) - 1)
             return True
-        if key in (Qt.Key.Key_Space, Qt.Key.Key_PageDown, Qt.Key.Key_Right) and not (
-            key == Qt.Key.Key_Space and shift
-        ):
+        if sequence in self._shortcuts["page_forward"]:
             self._page_forward()
             return True
-        if key in (Qt.Key.Key_PageUp, Qt.Key.Key_Left) or (
-            key == Qt.Key.Key_Space and shift
-        ):
+        if sequence in self._shortcuts["page_backward"]:
             self._page_backward()
             return True
         return False
 
     def _handle_seamless_wheel(self, event) -> bool:
-        """Режим глав: колесо за концом/началом главы переходит к соседней."""
-        if self._is_continuous():
-            return False
+        """Колесо за краем — бесшовный переход: главы (режим глав) или
+        догрузка следующей главы ленты за видимой областью (#26)."""
         delta = event.angleDelta().y()
         bar = self.text_area.verticalScrollBar()
+        if self._is_continuous():
+            if delta < 0 and bar.value() >= bar.maximum():
+                return self._materialize_next_unloaded(1)
+            if delta > 0 and bar.value() <= bar.minimum():
+                return self._materialize_next_unloaded(-1)
+            return False
         if (
             delta < 0
             and bar.value() >= bar.maximum()
@@ -766,6 +859,23 @@ class ReaderWindow(QWidget):
             return True
         return False
 
+    def _is_touch_pointer_event(self, event) -> bool:
+        """Событие пришло с сенсорного экрана (мышь с тача — не клик-зона, #26)."""
+        try:
+            device_type = None
+            device = getattr(event, "device", None)
+            if callable(device):
+                pointing = device()
+                if pointing is not None:
+                    device_type = pointing.type()
+            if device_type is None:
+                legacy = getattr(event, "deviceType", None)
+                if callable(legacy):
+                    device_type = legacy()
+            return device_type == QPointingDevice.DeviceType.TouchScreen
+        except Exception:  # noqa: BLE001 - чужой объект события не должен ронять фильтр
+            return False
+
     def _handle_click_zone(self, event) -> bool:
         """Короткий клик у краёв текста — страница; перетаскивание не трогаем."""
         if not self._click_zones_enabled or self._click_press is None:
@@ -778,7 +888,7 @@ class ReaderWindow(QWidget):
         if moved > 6 or time.monotonic() - started > 0.5:
             return False
         width = self.text_area.viewport().width()
-        zone = width * 0.3
+        zone = width * self._click_zone_percent / 100
         if position.x() < zone:
             self._page_backward()
             return True
@@ -787,27 +897,68 @@ class ReaderWindow(QWidget):
             return True
         return False
 
+    def _start_autoscroll(self) -> None:
+        """Запустить таймер автопрокрутки с чистого отсчёта дельты (#26)."""
+        self._autoscroll_last_tick = time.monotonic()
+        self._autoscroll_remainder = 0.0
+        self._autoscroll_timer.start()
+
+    def _stop_autoscroll(self) -> None:
+        self._autoscroll_timer.stop()
+        self._autoscroll_last_tick = None
+        self._autoscroll_remainder = 0.0
+
     def _on_autoscroll_toggled(self, checked: bool) -> None:
         if checked:
-            self._autoscroll_timer.start()
+            self._start_autoscroll()
         else:
-            self._autoscroll_timer.stop()
+            self._stop_autoscroll()
 
     def _on_autoscroll_tick(self) -> None:
         if not self.autoscroll_button.isChecked():
-            self._autoscroll_timer.stop()
+            self._stop_autoscroll()
             return
+        # Дельта по фактическому времени (#26): таймер может опаздывать на
+        # загруженной системе, и шаг обязан соответствовать прошедшему,
+        # а не номинальному интервалу. Время паузы (мышь/скроллбар) в шаг
+        # не попадает: отметка обновляется и при пропущенном тике.
+        now = time.monotonic()
+        elapsed = 0.0
+        if self._autoscroll_last_tick is not None:
+            elapsed = max(0.0, now - self._autoscroll_last_tick)
+        self._autoscroll_last_tick = now
         if self._mouse_pressed or self.text_area.verticalScrollBar().isSliderDown():
             return  # пользователь держит текст/скроллбар — не мешаем
         if not self.isActiveWindow():
+            # Пауза при потере фокуса (#26): таймер гасим, кнопка остаётся
+            # включённой — changeEvent перезапустит при возврате фокуса.
+            self._autoscroll_timer.stop()
+            self._autoscroll_last_tick = None
+            self._autoscroll_remainder = 0.0
             return
         bar = self.text_area.verticalScrollBar()
         if bar.value() >= bar.maximum():
             if not self._page_forward():  # конец книги — автопрокрутку гасим
                 self.autoscroll_button.setChecked(False)
             return
-        step = int(self._autoscroll_speed * self._autoscroll_timer.interval() / 1000)
-        bar.setValue(min(bar.maximum(), bar.value() + max(1, step)))
+        self._autoscroll_remainder += self._autoscroll_speed * elapsed
+        step = int(self._autoscroll_remainder)
+        self._autoscroll_remainder -= step
+        if step:
+            bar.setValue(min(bar.maximum(), bar.value() + step))
+
+    def changeEvent(self, event) -> None:
+        # Фокус вернулся на окно при включённой автопрокрутке — продолжить с
+        # чистого отсчёта дельты (пауза на потерю фокуса, #26).
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and getattr(self, "autoscroll_button", None) is not None
+            and self.autoscroll_button.isChecked()
+            and self.isActiveWindow()
+            and not self._autoscroll_timer.isActive()
+        ):
+            self._start_autoscroll()
+        super().changeEvent(event)
 
     def _on_autoscroll_speed_changed(self, value: int) -> None:
         self._autoscroll_speed = value
@@ -818,17 +969,21 @@ class ReaderWindow(QWidget):
         self._click_zones_enabled = checked
         self._config.set("click_zones", checked)
 
+    def _on_click_zone_width_changed(self, value: int) -> None:
+        self._click_zone_percent = value
+        self.click_zone_width_label.setText(f"{value}%")
+        self._config.set("click_zone_percent", value)
+
     def eventFilter(self, obj: object, event: object) -> bool:
         if obj is getattr(self, "text_area", None):
             event_type = event.type()
             if event_type == QEvent.Type.KeyPress:
+                if obj is not self.text_area and self._input_has_focus():
+                    return False  # печатаем в поле — клавиши принадлежат ему
                 key = event.key()  # type: ignore[attr-defined]
                 modifiers = event.modifiers()  # type: ignore[attr-defined]
                 if key == Qt.Key.Key_Escape and self._focus_mode:
                     self._set_focus_mode(False)
-                    return True
-                if key == Qt.Key.Key_F11:
-                    self._toggle_focus_mode()
                     return True
                 if self._handle_reading_key(key, modifiers):
                     return True
@@ -838,8 +993,13 @@ class ReaderWindow(QWidget):
             elif event_type == QEvent.Type.MouseButtonPress:
                 if event.button() == Qt.MouseButton.LeftButton:  # type: ignore[attr-defined]
                     self._mouse_pressed = True
-                    position = event.position()  # type: ignore[attr-defined]
-                    self._click_press = (position.x(), position.y(), time.monotonic())
+                    if self._is_touch_pointer_event(event):
+                        # Сенсорное нажатие клик-зону не запускает (#26):
+                        # пальцем листают свайпом, а не краевыми кликами.
+                        self._click_press = None
+                    else:
+                        position = event.position()  # type: ignore[attr-defined]
+                        self._click_press = (position.x(), position.y(), time.monotonic())
             elif event_type == QEvent.Type.MouseButtonRelease and (
                 event.button() == Qt.MouseButton.LeftButton  # type: ignore[attr-defined]
             ):
@@ -1623,6 +1783,41 @@ class ReaderWindow(QWidget):
                 )
         return True
 
+    def _materialize_next_unloaded(self, direction: int) -> bool:
+        """Догрузить ближайшую незагруженную главу в сторону ``direction`` (#26).
+
+        Бесшовность ленты у краёв: колесо/страница на границе бара получают
+        настоящую главу из заглушки и могут двигаться дальше. Рост над
+        видимой областью компенсируется возвратом верхнего блока наверх.
+        """
+        if not self._continuous_built or not self._chapters:
+            return False
+        base = self._chapter_at_middle()
+        target = None
+        indexes = (
+            range(base + 1, len(self._chapters))
+            if direction > 0
+            else range(base - 1, -1, -1)
+        )
+        for index in indexes:
+            if index not in self._loaded_chapters:
+                target = index
+                break
+        if target is None:
+            return False
+        top_chapter = self._chapter_at_top()
+        top_block = self._top_block_number()
+        self._loading = True
+        try:
+            materialized = self._materialize_chapter(target)
+        finally:
+            self._loading = False
+        if materialized and target < top_chapter:
+            shifted = self._chapters[target].content.count("\n")
+            if shifted:
+                self._scroll_block_to_top(top_block + shifted)
+        return materialized
+
     def _materialize_around_viewport(self) -> None:
         """Подгрузить главы видимой области и по одной соседней с каждой стороны."""
         if not self._continuous_built or not self._chapters:
@@ -1796,6 +1991,16 @@ class ReaderWindow(QWidget):
         self.click_zones_box.setToolTip("Клик у правого/левого края — страница вперёд/назад")
         self.click_zones_box.setChecked(self._click_zones_enabled)
         layout.addWidget(self.click_zones_box)
+        # #26: ширина краевых зон настраивается (процент ширины текста).
+        layout.addWidget(QLabel("Ширина клик-зон:"))
+        self.click_zone_width_slider = QSlider(Qt.Orientation.Horizontal)
+        self.click_zone_width_slider.setObjectName("clickZoneWidthSlider")
+        self.click_zone_width_slider.setRange(5, 45)
+        self.click_zone_width_slider.setValue(self._click_zone_percent)
+        layout.addWidget(self.click_zone_width_slider)
+        self.click_zone_width_label = QLabel(f"{self._click_zone_percent}%")
+        self.click_zone_width_label.setObjectName("clickZoneWidthLabel")
+        layout.addWidget(self.click_zone_width_label)
 
         size = self._initial_int(book_type, "font_size", 14, 8, 40)
         self.typography_size_slider.setValue(size)
@@ -1818,6 +2023,7 @@ class ReaderWindow(QWidget):
         self.typography_theme_combo.currentTextChanged.connect(self._on_theme_changed)
         self.autoscroll_speed_slider.valueChanged.connect(self._on_autoscroll_speed_changed)
         self.click_zones_box.toggled.connect(self._on_click_zones_toggled)
+        self.click_zone_width_slider.valueChanged.connect(self._on_click_zone_width_changed)
         return panel
 
     def _config_int(self, key: str, default: int, low: int, high: int) -> int:
