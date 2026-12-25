@@ -96,9 +96,20 @@ class SettingsDialog(QDialog):
         return "Dark"
 
     def save_and_apply(self) -> None:
-        """Сохранить все поля в конфиг (legacy писал файл на каждый set)."""
-        self._config.set("keyword", self.keyword_edit.text().strip())
-        self._config.set("current_theme", self.selected_theme())
-        self._config.set("font_family", self.font_combo.currentText())
-        self._config.set("font_size", self.font_size_spin.value())
+        """Сохранить все поля в конфиг одним обновлением файла.
+
+        Пустой разделитель глав не затирает прежний: с пустым keyword
+        разбиение на главы деградирует до бессмысленного шаблона.
+        """
+        keyword = self.keyword_edit.text().strip() or str(
+            self._config.get("keyword") or "глава"
+        )
+        self._config.set_many(
+            {
+                "keyword": keyword,
+                "current_theme": self.selected_theme(),
+                "font_family": self.font_combo.currentText(),
+                "font_size": self.font_size_spin.value(),
+            }
+        )
         self.accept()

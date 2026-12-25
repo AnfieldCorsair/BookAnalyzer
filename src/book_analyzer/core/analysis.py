@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
-"""Аналитика «Лаборатории текста»: шесть вкладок legacy без UI.
+"""Аналитика «Лаборатории текста»: шесть вкладок без UI.
 
-Каждая функция повторяет поведение соответствующей вкладки legacy 0.1.0
-(включая известные особенности — они отмечены в docstring'ах и покрыты
-characterization-тестами). Исправления багов делаются отдельными
-коммитами поверх этих тестов.
+Функции выросли из соответствующих вкладок legacy 0.1.0; известные
+дефекты оригинала (двойной подсчёт диалогов, подстрочная подсветка
+повторов и т.п.) исправлены и оговорены в docstring'ах, приближённые
+эвристики оставлены сознательно и тоже отмечены.
 """
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections import Counter
 
@@ -53,9 +54,12 @@ _DASH_PREFIXES = ("-", "—", "–")
 def dialogue_balance(text: str) -> DialogueBalance:
     """Баланс авторского текста и диалогов, как в legacy.
 
-    Диалогом считается строка, начинающаяся (после strip) с дефиса/тире,
-    плюс все фрагменты в кавычках «…». Известная особенность legacy:
-    строка вида «- Реплика «цитата»» учитывается дважды — см. DialogueBalance.
+    Диалогом считается строка, начинающаяся (после strip) с дефиса/тире
+    (целиком, один раз), либо — для остальных строк — все фрагменты
+    в кавычках «…». Legacy прибавлял кавычки и к тире-строкам, из-за чего
+    «- Реплика «цитата»» считалась дважды и процент диалогов мог превысить
+    100%; теперь строка учитывается один раз (``elif``), процент не выше 100
+    для построчно неперекрывающихся фрагментов.
     """
     total_len = len(text)
     dialogue_chars = 0
@@ -63,7 +67,8 @@ def dialogue_balance(text: str) -> DialogueBalance:
         s = line.strip()
         if s.startswith(_DASH_PREFIXES):
             dialogue_chars += len(s)
-        dialogue_chars += sum(len(m) for m in _QUOTED_RE.findall(s))
+        else:
+            dialogue_chars += sum(len(m) for m in _QUOTED_RE.findall(s))
 
     dialogue_pct = (dialogue_chars / total_len) * 100 if total_len > 0 else 0
     return DialogueBalance(
@@ -148,33 +153,53 @@ def find_repetitions(
     регистра. Контекст — 3 слова до первого и 3 слова после второго
     вхождения; повтор помечается как ``[СЛОВО]``.
 
-    Известная особенность legacy: выделение делается ``str.replace``
-    по исходному слову и может затронуть подстроки внутри других слов.
+    Выделение ``[СЛОВО]`` — по токенам контекста (подчёркиваются оба
+    вхождения пары в их исходном написании); legacy делал ``str.replace``,
+    который задевал подстроки внутри других слов («мама» внутри «мамаша»)
+    и пропускал второе вхождение при другом регистре.
+
+    Реализация: позиции каждого слова индексируются один раз, следующее
+    вхождение ищется бинарным поиском — O(n log n) вместо вложенного
+    окна O(n·window). Порядок и состав результатов совпадают с наивным
+    перебором (покрыто дифференциальным тестом).
     """
     repetitions: list[Repetition] = []
     for chapter in chapters:
         words = _WORD_RE.findall(chapter.content)
         lowered = [w.lower() for w in words]
 
+        positions: dict[str, list[int]] = {}
+        for index, w_lower in enumerate(lowered):
+            positions.setdefault(w_lower, []).append(index)
+
         for i, w_lower in enumerate(lowered):
             if w_lower in STOP_WORDS or len(w_lower) < 4:
                 continue
-            for j in range(1, window_size):
-                if i + j >= len(lowered):
-                    break
-                if w_lower == lowered[i + j]:
-                    start = max(0, i - 3)
-                    end = min(len(words), i + j + 4)
-                    context = " ".join(words[start:end])
-                    context = context.replace(words[i], f"[{words[i].upper()}]")
-                    repetitions.append(
-                        Repetition(
-                            chapter_title=chapter.title,
-                            word=words[i],
-                            context=context,
-                        )
-                    )
-                    break
+            occurrences = positions[w_lower]
+            next_pos_index = bisect.bisect_right(occurrences, i)
+            if next_pos_index >= len(occurrences):
+                continue
+            j = occurrences[next_pos_index] - i
+            if j >= window_size:
+                continue
+
+            pair_index = i + j
+            start = max(0, i - 3)
+            end = min(len(words), pair_index + 4)
+            first_form, second_form = words[i], words[pair_index]
+            marked = [
+                f"[{token.upper()}]"
+                if token in (first_form, second_form)
+                else token
+                for token in words[start:end]
+            ]
+            repetitions.append(
+                Repetition(
+                    chapter_title=chapter.title,
+                    word=words[i],
+                    context=" ".join(marked),
+                )
+            )
     return repetitions
 
 
@@ -215,8 +240,9 @@ def proofread(text: str) -> list[ProofreadIssue]:
 
     По каждому непустому полю строки — не более одного замечания на правило:
     двойные пробелы, пробел перед знаком препинания, отсутствие пробела
-    после знака перед буквой. Контекст — вся строка с помеченным местом.
-    Пустые строки пропускаются.
+    после знака перед буквой. Контекст — вся строка с помеченным местом
+    (правила 2–3 метят только первое вхождение — как нашла регулярка;
+    legacy заменял все одинаковые подстроки). Пустые строки пропускаются.
     """
     issues: list[ProofreadIssue] = []
     for line_number, raw_line in enumerate(text.splitlines(), start=1):
@@ -238,7 +264,7 @@ def proofread(text: str) -> list[ProofreadIssue]:
             issues.append(
                 ProofreadIssue(
                     SPACE_BEFORE_PUNCT_LABEL,
-                    line.replace(found.group(0), f"[_]{found.group(1)}"),
+                    line.replace(found.group(0), f"[_]{found.group(1)}", 1),
                     line_number,
                 )
             )
@@ -250,7 +276,7 @@ def proofread(text: str) -> list[ProofreadIssue]:
             issues.append(
                 ProofreadIssue(
                     MISSING_SPACE_LABEL,
-                    line.replace(found.group(0), f"{found.group(1)}|{found.group(2)}"),
+                    line.replace(found.group(0), f"{found.group(1)}|{found.group(2)}", 1),
                     line_number,
                 )
             )

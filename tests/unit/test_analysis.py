@@ -44,13 +44,13 @@ def test_dialogue_balance_quotes_without_dash():
     assert balance.dialogue_chars == len("«да»")  # 4
 
 
-def test_dialogue_balance_double_counts_dash_quote_lines():
-    # ИЗВЕСТНАЯ особенность legacy: строка одновременно с тире и кавычками
-    # считается дважды, поэтому процент диалогов может превысить 100%.
+def test_dialogue_balance_dash_quote_line_counted_once():
+    # Регрессия cleanup: legacy прибавлял кавычки к тире-строке второй раз,
+    # процент диалогов превышал 100%. Строка теперь считается один раз.
     balance = dialogue_balance("- «да»")
-    assert balance.dialogue_chars == len("- «да»") + len("«да»")  # 6 + 4
-    assert balance.dialogue_percent > 100
-    assert balance.author_percent < 0
+    assert balance.dialogue_chars == len("- «да»")  # 6, без повторных кавычек
+    assert balance.dialogue_percent == pytest.approx(100.0)
+    assert balance.author_percent == pytest.approx(0.0)
 
 
 def test_dialogue_balance_empty_text():
@@ -188,5 +188,68 @@ def test_proofread_clean_and_blank_lines():
     assert [(i.kind, i.line_number) for i in issues] == [("Двойной пробел", 3)]
 
 
+def test_find_repetitions_highlight_is_token_based():
+    # Регрессия cleanup: legacy-подсветка str.replace задевала подстроки
+    # («мама» внутри «мамаша») и пропускала второе вхождение другого регистра.
+    chapters = [Chapter("Глава 1", "Мама мыла мамаша мама")]
+    result = find_repetitions(chapters)
+    assert result[0].word == "Мама"
+    assert result[0].context == "[МАМА] мыла мамаша [МАМА]"
+
+
+def test_find_repetitions_matches_naive_reference():
+    # Дифференциальный тест оптимизированного поиска (bisect по позициям)
+    # против прямого перебора окна — тот же порядок и контекст.
+    import random
+
+    def naive(chapters):
+        import re
+
+        from book_analyzer.core import STOP_WORDS as stops
+
+        out = []
+        for ch in chapters:
+            words = re.findall(r"\w+", ch.content)
+            lowered = [w.lower() for w in words]
+            for i, wl in enumerate(lowered):
+                if wl in stops or len(wl) < 4:
+                    continue
+                for j in range(1, 40):
+                    if i + j >= len(lowered):
+                        break
+                    if wl == lowered[i + j]:
+                        start, end = max(0, i - 3), min(len(words), i + j + 4)
+                        forms = {words[i], words[i + j]}
+                        marked = [
+                            f"[{w.upper()}]" if w in forms else w
+                            for w in words[start:end]
+                        ]
+                        out.append((ch.title, words[i], " ".join(marked)))
+                        break
+        return out
+
+    rng = random.Random(42)
+    pool = ["мама", "мыла", "раму", "сушила", "кот", "слово", "длинное", "и", "в"]
+    for _ in range(60):
+        chapters = [
+            Chapter(
+                f"Глава {n}",
+                " ".join(rng.choice(pool) for _ in range(rng.randint(0, 60))),
+            )
+            for n in range(1, 4)
+        ]
+        got = [(r.chapter_title, r.word, r.context) for r in find_repetitions(chapters)]
+        assert got == naive(chapters)
+
+
 def test_proofread_numbers_are_not_flagged():
     assert proofread("Значение 1.2 готово к работе.") == []
+
+
+def test_proofread_marks_only_first_occurrence():
+    # Регрессия cleanup: legacy заменял в контексте все одинаковые подстроки,
+    # хотя правило нашло только первое вхождение.
+    issues = proofread("слово ,слово ,ещё")
+    by_kind = {i.kind: i.context for i in issues}
+    assert by_kind["Пробел перед знаком"] == "слово[_],слово ,ещё"
+    assert by_kind["Слитно знаки"] == "слово ,|слово ,ещё"

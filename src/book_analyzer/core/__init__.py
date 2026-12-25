@@ -2,11 +2,13 @@
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """Чистое ядро BookAnalyzer: анализ текста без UI-зависимостей.
 
-PySide6 UI (фаза 2 миграции) и legacy Tkinter (``legacy/``) используют
-или использовали этот пакет как единственный источник логики.
+PySide6 UI использует этот пакет как единственный источник логики.
 """
 
 from .analysis import (
+    DOUBLE_SPACE_LABEL,
+    MISSING_SPACE_LABEL,
+    SPACE_BEFORE_PUNCT_LABEL,
     STOP_WORDS,
     count_mentions,
     dialogue_balance,
@@ -40,6 +42,9 @@ from .stats import basic_stats, format_int, format_reading_time
 from .text_io import decode_book_bytes, read_book
 
 __all__ = [
+    "DOUBLE_SPACE_LABEL",
+    "MISSING_SPACE_LABEL",
+    "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
     "BookStats",
     "Chapter",

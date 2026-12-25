@@ -172,9 +172,19 @@ class MainWindow(QMainWindow):
     def open_settings(self) -> None:
         dialog = SettingsDialog(self._config, self)
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
-            # В отличие от legacy, виджеты не пересоздаются — только QSS.
-            self.apply_theme()
-            self.statusBar().showMessage("Настройки сохранены")
+            self._on_settings_saved()
+
+    def _on_settings_saved(self) -> None:
+        """Применить настройки: QSS без пересоздания виджетов (legacy сбрасывал
+        статистику) и закрыть окна читалки/аналитики — они построены по
+        прежнему разделителю глав и покажут устаревшее разбиение."""
+        self.apply_theme()
+        for window in (self._reader_window, self._analytics_window):
+            if window is not None:
+                window.close()
+        self._reader_window = None
+        self._analytics_window = None
+        self.statusBar().showMessage("Настройки сохранены")
 
     def open_reader(self) -> ReaderWindow | None:
         if not self._text:

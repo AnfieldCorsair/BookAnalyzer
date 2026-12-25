@@ -54,6 +54,20 @@ def test_heading_without_number_is_not_a_chapter():
     assert chapters[1].title == "Глава 2"
 
 
+def test_blank_lines_before_first_heading_create_no_intro():
+    # Регрессия cleanup: legacy создавал пустую вводную главу из-за
+    # одних пустых строк перед первым заголовком.
+    chapters = split_chapters("\n\nГлава 1\nТекст")
+    assert chapters == [Chapter("Глава 1", "Текст")]
+
+
+def test_trailing_heading_without_body_is_kept():
+    # Регрессия cleanup: последний заголовок без тела терялся,
+    # хотя пустые главы посреди текста сохранялись.
+    chapters = split_chapters("Глава 1\nТекст\nГлава 2")
+    assert chapters == [Chapter("Глава 1", "Текст"), Chapter("Глава 2", "")]
+
+
 def test_empty_text():
     assert split_chapters("") == [Chapter("Весь текст", "")]
 
