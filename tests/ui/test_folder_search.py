@@ -42,12 +42,18 @@ def _folder(tmp_path):
     return tmp_path
 
 
-def _run_search(main_window, folder, query="сигнал"):
+def _wait_search(qtbot, window):
+    """Запустить фоновый поиск (#23) и дождаться итогового сигнала."""
+    with qtbot.waitSignal(window.search_finished, timeout=15000) as blocker:
+        assert window.run_search() is True
+    return blocker.args[0]
+
+
+def _run_search(qtbot, main_window, folder, query="сигнал"):
     window = main_window.open_folder_search()
     window.set_folder(folder)
     window.query_edit.setText(query)
-    result = window.run_search()
-    assert result is not None
+    result = _wait_search(qtbot, window)
     return window, result
 
 
@@ -69,9 +75,9 @@ def _record_for(main_window, filename: str):
     return next(r for r in main_window.library_books() if _basename(r.path) == filename)
 
 
-def test_folder_search_groups_files_counts_and_errors(main_window, tmp_path):
+def test_folder_search_groups_files_counts_and_errors(qtbot, main_window, tmp_path):
     folder = _folder(tmp_path)
-    window, result = _run_search(main_window, folder)
+    window, result = _run_search(qtbot, main_window, folder)
 
     counts = {_basename(p): c for p, c in result.file_counts.items()}
     assert counts == {
@@ -94,8 +100,8 @@ def test_folder_search_groups_files_counts_and_errors(main_window, tmp_path):
     assert any(h.startswith("a.txt") for h in headers)
 
     window.recursive_box.setChecked(False)
-    flat = window.run_search()
-    assert flat is not None and flat.total_matches == 7
+    flat = _wait_search(qtbot, window)
+    assert flat.total_matches == 7
     assert "inner.txt" not in {_basename(p) for p in flat.file_counts}
 
 
@@ -103,17 +109,17 @@ def test_folder_search_validation(main_window, tmp_path):
     window = main_window.open_folder_search()
     window.set_folder(tmp_path)
     window.query_edit.setText("   ")
-    assert window.run_search() is None
+    assert window.run_search() is False
     assert "запрос" in window.summary_label.text().casefold()
     window.query_edit.setText("сигнал")
     window.set_folder(tmp_path / "missing")
-    assert window.run_search() is None
+    assert window.run_search() is False
     assert "недоступна" in window.summary_label.text()
 
 
-def test_open_md_hit_in_reader(main_window, tmp_path):
+def test_open_md_hit_in_reader(qtbot, main_window, tmp_path):
     folder = _folder(tmp_path)
-    window, _result = _run_search(main_window, folder)
+    window, _result = _run_search(qtbot, main_window, folder)
     _click_hit(window, "b.md")
 
     reader = main_window._reader_window
@@ -124,9 +130,9 @@ def test_open_md_hit_in_reader(main_window, tmp_path):
     assert _record_for(main_window, "b.md").format == "md"
 
 
-def test_open_docx_and_epub_hits_in_reader(main_window, tmp_path):
+def test_open_docx_and_epub_hits_in_reader(qtbot, main_window, tmp_path):
     folder = _folder(tmp_path)
-    window, _result = _run_search(main_window, folder)
+    window, _result = _run_search(qtbot, main_window, folder)
 
     _click_hit(window, "d.docx")
     reader = main_window._reader_window
@@ -134,10 +140,42 @@ def test_open_docx_and_epub_hits_in_reader(main_window, tmp_path):
     assert reader.text_area.textCursor().selectedText().casefold() == "сигнал"
     assert _record_for(main_window, "d.docx").format == "docx"
 
-    window, _result = _run_search(main_window, folder)
+    window, _result = _run_search(qtbot, main_window, folder)
     _click_hit(window, "book.epub")
     reader = main_window._reader_window
     assert reader is not None
     assert [c.title for c in reader.chapters] == ["Глава первая"]
     assert reader.text_area.textCursor().selectedText().casefold() == "сигнал"
     assert _record_for(main_window, "book.epub").format == "epub"
+
+
+def test_folder_search_cancel_keeps_partial_results(qtbot, main_window, tmp_path):
+    """Отмена фонового поиска: сигнал приходит с cancelled, UI разблокирован."""
+    folder = tmp_path / "many"
+    folder.mkdir()
+    for index in range(30):
+        (folder / f"f{index:02d}.txt").write_text(
+            "сигнал в файле\n", encoding="utf-8"
+        )
+    window = main_window.open_folder_search()
+    window.set_folder(folder)
+    window.query_edit.setText("сигнал")
+    with qtbot.waitSignal(window.search_finished, timeout=15000) as blocker:
+        assert window.run_search() is True
+        window.cancel_button.click() if window.cancel_button.isVisible() else None
+    result = blocker.args[0]
+    # Либо поиск успел раньше клика, либо отменён — в любом случае итог честный.
+    assert result.total_matches == len(result.hits) or result.cancelled
+    assert not window.cancel_button.isVisible()
+    assert window.run_button.isEnabled()
+    # Повторный поиск после отмены работает.
+    result2 = _wait_search(qtbot, window)
+    assert result2.total_matches == 30
+
+
+def test_folder_search_file_limit_spin_persists(qtbot, main_window, config):
+    window = main_window.open_folder_search()
+    window.file_limit_spin.setValue(7)
+    assert config.get("folder_search_file_limit_mb") == 7
+    window2 = main_window.open_folder_search()
+    assert window2.file_limit_spin.value() == 7

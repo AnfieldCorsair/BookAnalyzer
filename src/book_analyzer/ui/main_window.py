@@ -1602,7 +1602,7 @@ class MainWindow(QMainWindow):
         """Показать страницу папкового поиска (создаётся один раз, переиспользуется)."""
         window = self._folder_search_window
         if window is None:
-            window = FolderSearchWindow(self)
+            window = FolderSearchWindow(self, config=self._config)
             window.back_requested.connect(self._show_home)
             window.hit_activated.connect(self._open_search_hit)
             self._folder_search_window = window

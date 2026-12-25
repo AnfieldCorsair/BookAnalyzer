@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,12 +25,58 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSpinBox,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from book_analyzer.core import FolderSearchResult, search_folder
+from book_analyzer.config import ConfigManager
+from book_analyzer.core import (
+    MAX_FOLDER_FILE_SIZE,
+    FolderFileResult,
+    FolderSearchResult,
+    SearchHit,
+    iter_searchable_files,
+    search_folder_stream,
+)
+
+
+class _FolderSearchWorker(QThread):
+    """Фоновый потоковый поиск по папке (#23): события по файлам + итог.
+
+    Частичные результаты приходят по мере готовности файлов; отмена —
+    ``requestInterruption()`` (движок опрашивает его между файлами).
+    """
+
+    file_done = Signal(object)  # FolderFileResult
+    finished_result = Signal(object)  # FolderSearchResult
+
+    def __init__(self, search_params: dict, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._search_params = search_params
+
+    def run(self) -> None:
+        result: FolderSearchResult | None = None
+        try:
+            for event in search_folder_stream(
+                cancel_check=self.isInterruptionRequested,
+                **self._search_params,
+            ):
+                if isinstance(event, FolderSearchResult):
+                    result = event
+                else:
+                    self.file_done.emit(event)
+        except ValueError:
+            # Пустой запрос отлавливается до старта потока; здесь — страховка.
+            result = FolderSearchResult(
+                hits=(), total_matches=0, files_searched=0, cancelled=True
+            )
+        if result is None:
+            result = FolderSearchResult(
+                hits=(), total_matches=0, files_searched=0, cancelled=True
+            )
+        self.finished_result.emit(result)
 
 
 def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
@@ -48,11 +94,22 @@ class FolderSearchWindow(QWidget):
     back_requested = Signal()
     # (путь файла, запрос, смещение совпадения, case_sensitive, whole_word)
     hit_activated = Signal(str, str, int, bool, bool)
+    search_finished = Signal(object)  # FolderSearchResult (и при отмене)
 
     _SNIPPET_LIMIT = 150
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        config: ConfigManager | None = None,
+    ) -> None:
         super().__init__(parent)
+        self._config = config
+        self._worker: _FolderSearchWorker | None = None
+        self._files_total = 0
+        self._files_seen = 0
+        self._matches_so_far = 0
+        self._errors_so_far: list[tuple[str, str]] = []
         layout = QVBoxLayout(self)
 
         header = QHBoxLayout()
@@ -99,6 +156,36 @@ class FolderSearchWindow(QWidget):
         self.whole_word_box = QCheckBox("Целиком")
         self.whole_word_box.setObjectName("folderSearchWholeWordBox")
         query_row.addWidget(self.whole_word_box)
+        # #23: порог потокового поиска по файлам (МБ; 0 — без порога-скипа:
+        # текстовые ищутся потоково на любом размере, прочие — целиком).
+        query_row.addWidget(QLabel("Лимит файла, МБ:"))
+        self.file_limit_spin = QSpinBox()
+        self.file_limit_spin.setObjectName("folderSearchFileLimitSpin")
+        self.file_limit_spin.setRange(0, 4096)
+        saved_limit = (
+            self._config.get("folder_search_file_limit_mb") if self._config else None
+        )
+        self.file_limit_spin.setValue(
+            int(saved_limit)
+            if isinstance(saved_limit, (int, float))
+            else MAX_FOLDER_FILE_SIZE // (1024 * 1024)
+        )
+        self.file_limit_spin.setToolTip(
+            "Файлы крупнее лимита: текстовые (.txt/.md/.html) ищутся "
+            "потоково по кускам без загрузки в память"
+        )
+        if self._config is not None:
+            self.file_limit_spin.valueChanged.connect(
+                lambda value: self._config.set(
+                    "folder_search_file_limit_mb", value
+                )
+            )
+        query_row.addWidget(self.file_limit_spin)
+        self.cancel_button = QPushButton("Отменить")
+        self.cancel_button.setObjectName("folderSearchCancelButton")
+        self.cancel_button.setVisible(False)
+        self.cancel_button.clicked.connect(self._cancel_search)
+        query_row.addWidget(self.cancel_button)
         layout.addLayout(query_row)
 
         self.summary_label = QLabel("Укажите папку и запрос, затем нажмите «Найти».")
@@ -136,8 +223,14 @@ class FolderSearchWindow(QWidget):
         self.errors_label.setVisible(visible)
         self.errors_edit.setVisible(visible)
 
-    def run_search(self) -> FolderSearchResult | None:
-        """Найти запрос во всех текстовых файлах папки; вернуть результат или None."""
+    def run_search(self) -> bool:
+        """Запустить фоновый потоковый поиск по папке (#23).
+
+        Возвращает True, если поиск стартовал; False — невалидный ввод
+        (пустой запрос / недоступная папка), итог придёт сигналом
+        ``search_finished``. Частичные результаты дописываются по мере
+        готовности файлов, прогресс — в сводке.
+        """
         folder = self.folder_edit.text().strip()
         query = self.query_edit.text().strip()
         self.results_list.clear()
@@ -145,36 +238,70 @@ class FolderSearchWindow(QWidget):
         self.set_errors_visible(False)
         if not query:
             self.summary_label.setText("Введите запрос.")
-            return None
+            return False
         if not Path(folder).is_dir():
             self.summary_label.setText("Папка недоступна — укажите существующую папку.")
-            return None
-        result = search_folder(
-            folder,
-            query,
-            recursive=self.recursive_box.isChecked(),
-            case_sensitive=self.case_box.isChecked(),
-            whole_word=self.whole_word_box.isChecked(),
+            return False
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.requestInterruption()
+            self._worker.wait()
+        limit_mb = self.file_limit_spin.value()
+        max_file_size = (
+            1 << 62 if limit_mb == 0 else limit_mb * 1024 * 1024
         )
-        self._populate(result)
-        return result
+        recursive = self.recursive_box.isChecked()
+        self._files_total = len(
+            iter_searchable_files(folder, recursive=recursive)
+        )
+        self._files_seen = 0
+        self._matches_so_far = 0
+        self._errors_so_far = []
+        self.summary_label.setText(
+            f"Поиск… прочитано файлов: 0/{self._files_total}"
+        )
+        self.run_button.setEnabled(False)
+        self.cancel_button.setVisible(True)
+        worker = _FolderSearchWorker(
+            {
+                "folder": folder,
+                "query": query,
+                "recursive": recursive,
+                "case_sensitive": self.case_box.isChecked(),
+                "whole_word": self.whole_word_box.isChecked(),
+                "max_file_size": max_file_size,
+            },
+            self,
+        )
+        worker.file_done.connect(self._on_file_done)
+        worker.finished_result.connect(self._on_search_finished)
+        worker.finished.connect(worker.deleteLater)
+        self._worker = worker
+        worker.start()
+        return True
 
-    def _populate(self, result: FolderSearchResult) -> None:
-        current_path: str | None = None
-        for hit in result.hits:
-            if hit.file_path != current_path:
-                current_path = hit.file_path
-                count = result.file_counts.get(current_path, 0)
-                header = QListWidgetItem(
-                    f"{Path(current_path).name} — {count} "
-                    f"{_plural_ru(count, ('совпадение', 'совпадения', 'совпадений'))}"
-                    f" · {hit.format}"
-                )
-                header.setData(Qt.ItemDataRole.UserRole, None)
-                header_font = QFont()
-                header_font.setBold(True)
-                header.setFont(header_font)
-                self.results_list.addItem(header)
+    def _cancel_search(self) -> None:
+        """Отменить идущий поиск: частичные результаты остаются на экране."""
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.requestInterruption()
+            self.cancel_button.setEnabled(False)
+            self.summary_label.setText("Отмена…")
+
+    def _append_file_block(
+        self, file_path: str, hits: tuple[SearchHit, ...], count: int
+    ) -> None:
+        """Заголовок файла со счётчиком + строки его совпадений."""
+        fmt = hits[0].format if hits else ""
+        header = QListWidgetItem(
+            f"{Path(file_path).name} — {count} "
+            f"{_plural_ru(count, ('совпадение', 'совпадения', 'совпадений'))}"
+            f" · {fmt}"
+        )
+        header.setData(Qt.ItemDataRole.UserRole, None)
+        header_font = QFont()
+        header_font.setBold(True)
+        header.setFont(header_font)
+        self.results_list.addItem(header)
+        for hit in hits:
             prefix = hit.chapter_title or f"строка {hit.line_no}"
             snippet = hit.snippet
             if len(snippet) > self._SNIPPET_LIMIT:
@@ -183,6 +310,24 @@ class FolderSearchWindow(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, (hit.file_path, hit.offset))
             self.results_list.addItem(item)
 
+    def _on_file_done(self, event: FolderFileResult) -> None:
+        """Частичный результат одного файла: дописать блок и обновить прогресс."""
+        self._files_seen += 1
+        if event.error:
+            self._errors_so_far.append((event.file_path, event.error))
+        elif event.count:
+            self._matches_so_far += event.count
+            self._append_file_block(event.file_path, event.hits, event.count)
+        self.summary_label.setText(
+            f"Найдено совпадений: {self._matches_so_far} "
+            f"· прочитано файлов: {self._files_seen}/{self._files_total}"
+        )
+
+    def _on_search_finished(self, result: FolderSearchResult) -> None:
+        self._worker = None
+        self.run_button.setEnabled(True)
+        self.cancel_button.setVisible(False)
+        self.cancel_button.setEnabled(True)
         summary = (
             f"Совпадений: {result.total_matches} "
             f"в {result.files_with_matches} файлах "
@@ -190,13 +335,24 @@ class FolderSearchWindow(QWidget):
         )
         if result.truncated:
             summary += " · показаны не все совпадения"
+        if result.cancelled:
+            summary += " · поиск отменён, показаны частичные результаты"
         self.summary_label.setText(summary)
-
         if result.errors:
             self.errors_edit.setPlainText(
                 "\n".join(f"{path} — {message}" for path, message in result.errors)
             )
             self.set_errors_visible(True)
+        else:
+            self.errors_edit.clear()
+            self.set_errors_visible(False)
+        self.search_finished.emit(result)
+
+    def closeEvent(self, event) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.requestInterruption()
+            self._worker.wait(2000)
+        super().closeEvent(event)
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.ItemDataRole.UserRole)
