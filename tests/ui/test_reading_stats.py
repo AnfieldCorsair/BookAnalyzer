@@ -107,3 +107,44 @@ def test_reader_records_session_on_hide(main_window, tmp_path):
     last_segment = session.segments[-1]
     assert last_segment.chapter_index == 1
     assert last_segment.words_read > 0
+
+
+def test_reader_session_carries_book_title_author_and_zone(qtbot, main_window, tmp_path):
+    """#25: сессия пишется с названием/автором LoadedBook, а не именем файла,
+    и локальным смещением зоны в отметках времени."""
+    from epub_sample import make_epub_bytes, xhtml
+
+    book = tmp_path / "file-name.epub"
+    book.write_bytes(
+        make_epub_bytes(
+            {
+                "ch1.xhtml": xhtml(
+                    "<h1>Глава 1</h1><p>"
+                    + "сигнал химик прибор ночь " * 300
+                    + "</p>"
+                )
+            },
+            title="Настоящее Название",
+            author="Настоящий Автор",
+        )
+    )
+    assert main_window.load_book(book) is True
+    reader = main_window.open_reader()
+    assert reader is not None
+    qtbot.addWidget(reader)
+    reader.show()
+    reader.load_chapter(0, 0.5)
+    # Немного «почитаем»: проматываем и ждём, чтобы сегмент не был пустым.
+    bar = reader.text_area.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    reader.hide()
+
+    sessions = main_window._reading_store.list_sessions()
+    assert len(sessions) == 1
+    session = sessions[0]
+    assert session.title == "Настоящее Название"  # не stem имени файла
+    assert session.author == "Настоящий Автор"
+    # Отметки несут смещение локальной зоны (+HH:MM в конце ISO).
+    assert session.started_at[-6] in "+-" and session.started_at[-3] == ":"
+    assert session.segments
+    assert session.segments[0].started_at[-6] in "+-"

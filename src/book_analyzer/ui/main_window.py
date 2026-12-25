@@ -138,6 +138,8 @@ class MainWindow(QMainWindow):
         self._filepath: str | None = None
         self._book_chapters: list[Chapter] | None = None
         self._book_chapter_spans: tuple[tuple[int, int], ...] | None = None
+        self._book_title = ""
+        self._book_author = ""
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
         self._folder_search_window: FolderSearchWindow | None = None
@@ -411,6 +413,8 @@ class MainWindow(QMainWindow):
         """Установить текст книги (для тестовой загрузки без диалога файла)."""
         self._text = text
         self._filepath = filepath
+        self._book_title = loaded.title if loaded is not None else ""
+        self._book_author = loaded.author if loaded is not None else ""
         self._book_chapters = list(chapters) if chapters else None
         self._book_chapter_spans = (
             loaded.chapter_spans
@@ -1751,6 +1755,8 @@ class MainWindow(QMainWindow):
                 chapters=self._book_chapters,
                 chapter_spans=self._book_chapter_spans,
                 reading_store=self._reading_store,
+                book_title=self._book_title,
+                book_author=self._book_author,
             )
         )
 
@@ -1777,6 +1783,8 @@ class MainWindow(QMainWindow):
                 chapters=self._book_chapters,
                 chapter_spans=self._book_chapter_spans,
                 reading_store=self._reading_store,
+                book_title=self._book_title,
+                book_author=self._book_author,
             )
         )
 
