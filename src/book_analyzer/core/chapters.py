@@ -45,26 +45,72 @@ _NUMBER_PATTERN = (
 CHAPTER_PATTERN_TEMPLATE = r"^\s*{keyword}\s+" + _NUMBER_PATTERN
 
 
-def _chapter_pattern(keyword: str) -> re.Pattern:
+# Режимы разбиения на главы (настройка toc_mode): auto — прежние эвристики
+# по маркерам с номером; markers — только целые строки-маркеры; blank —
+# короткие строки между пустыми; regex — пользовательский шаблон строки.
+TOC_MODES = ("auto", "markers", "blank", "regex")
+
+
+def _keyword_words(keyword) -> list[str]:
+    """Ключевые слова из строки (через запятую/точку с запятой) или списка."""
+    if isinstance(keyword, str):
+        words = [part.strip() for part in re.split(r"[,;]", keyword) if part.strip()]
+    else:
+        words = [str(part).strip() for part in keyword if str(part).strip()]
+    return words or ["глава"]
+
+
+def _chapter_pattern(keyword) -> re.Pattern:
     """Скомпилировать шаблон заголовков для одного или нескольких ключевых слов.
 
-    ``keyword`` — слово или список через запятую/точку с запятой
-    (напр. ``"глава, часть"`` из настроек): книги с иерархией
-    «Часть → Глава» нарезаются по обеим границам.
+    ``keyword`` — слово, список через запятую/точку с запятой
+    (напр. ``"глава, часть"``) или готовый список настроек
+    ``keywords``: книги с иерархией «Часть → Глава» нарезаются по обеим
+    границам.
     """
-    words = [part.strip() for part in re.split(r"[,;]", keyword) if part.strip()]
-    if not words:
-        words = ["глава"]
-    alternation = "|".join(re.escape(word) for word in words)
+    alternation = "|".join(re.escape(word) for word in _keyword_words(keyword))
     return re.compile(rf"^\s*(?:{alternation})\s+{_NUMBER_PATTERN}", re.IGNORECASE)
+
+
+def _markers_pattern(keyword) -> re.Pattern:
+    """Строгий маркер: строка целиком — «Глава 12» с необязательным подзаголовком."""
+    alternation = "|".join(re.escape(word) for word in _keyword_words(keyword))
+    return re.compile(
+        rf"^\s*(?:{alternation})\s+{_NUMBER_PATTERN}(?:\s*[:.\-\u2014]\s*\S.*)?\s*$",
+        re.IGNORECASE,
+    )
+
+
+def _compile_user_pattern(pattern: str | None) -> re.Pattern | None:
+    if not pattern or not pattern.strip():
+        return None
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return None
+
+
+def _is_blank_line_heading(lines: list[str], index: int) -> bool:
+    """Режим blank: короткая строка между пустыми (или краями текста)."""
+    line = lines[index]
+    stripped = line.strip()
+    if not stripped or len(stripped) > 100 or len(stripped.split()) > 10:
+        return False
+    if stripped[-1] in ".,!?;":
+        return False
+    prev_blank = index == 0 or not lines[index - 1].strip()
+    next_blank = index == len(lines) - 1 or not lines[index + 1].strip()
+    return prev_blank and next_blank
 
 
 def split_chapters(
     text: str,
-    keyword: str = "глава",
+    keyword="глава",
     *,
     intro_title: str = "Вступление",
     empty_title: str = "Весь текст",
+    mode: str = "auto",
+    pattern: str | None = None,
 ) -> list[Chapter]:
     """Разбить текст на главы по шаблону ``^\\s*<keyword>\\s+[\\d\\.]+``.
 
@@ -77,8 +123,29 @@ def split_chapters(
     заголовок в самом конце текста даёт последнюю (пустую) главу.
     Fallback-глава ``empty_title`` со всем текстом появляется только
     для пустого текста — как в legacy-аналитике.
+    ``mode`` выбирает оглавление: ``auto`` (эвристика выше), ``markers``
+    (только целые строки-маркеры с номером), ``blank`` (короткие строки
+    между пустыми), ``regex`` (строки под пользовательский ``pattern``;
+    битый шаблон откатывается в ``auto``). ``keyword`` — строка или
+    список слов (настройка ``keywords``).
     """
-    pattern = _chapter_pattern(keyword)
+    lines = text.splitlines()
+    effective_mode = mode if mode in TOC_MODES else "auto"
+    marker_re = _chapter_pattern(keyword) if effective_mode == "auto" else None
+    strict_re = _markers_pattern(keyword) if effective_mode == "markers" else None
+    user_re = _compile_user_pattern(pattern) if effective_mode == "regex" else None
+    if effective_mode == "regex" and user_re is None:
+        effective_mode, marker_re = "auto", _chapter_pattern(keyword)
+
+    def is_heading(index: int, line: str) -> bool:
+        if effective_mode == "blank":
+            return _is_blank_line_heading(lines, index)
+        if effective_mode == "regex":
+            return user_re is not None and user_re.search(line) is not None
+        if effective_mode == "markers":
+            return strict_re is not None and strict_re.match(line) is not None
+        return marker_re is not None and marker_re.match(line) is not None
+
     chapters: list[Chapter] = []
     current_title = intro_title
     current_content: list[str] = []
@@ -87,8 +154,8 @@ def split_chapters(
     def has_content() -> bool:
         return any(line.strip() for line in current_content)
 
-    for line in text.splitlines():
-        if pattern.match(line):
+    for index, line in enumerate(lines):
+        if is_heading(index, line):
             if seen_heading or has_content():
                 chapters.append(
                     Chapter(current_title, "\n".join(current_content))

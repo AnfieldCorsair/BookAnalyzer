@@ -132,3 +132,50 @@ def test_txt_chapter_ids_are_stable_and_disambiguate_duplicates():
     # Нормализация: регистр и лишние пробелы заголовку не помеха.
     spaced = split_chapters("  ГЛАВА   1  \nТекст\n")
     assert spaced[0].chapter_id == "txt:глава 1#0"
+
+
+# --- #19: режимы оглавления и список ключевых слов ----------------------------
+
+
+def test_split_chapters_markers_mode_only_full_marker_lines():
+    text = "Пролог\nГлава 1\nТело.\nГлава 2 это абзац прозы, а не заголовок.\nТело.\n"
+    chapters = split_chapters(text, mode="markers")
+    assert [c.title for c in chapters] == ["Вступление", "Глава 1"]
+    # Авто-режим тот же текст режет и по строке-префиксу.
+    auto = split_chapters(text)
+    assert [c.title for c in auto][-1].startswith("Глава 2")
+
+
+def test_split_chapters_blank_mode():
+    text = (
+        "Вводный текст.\n\n"
+        "Отъезд героя\n\n"
+        "Он ушёл рано утром.\n\n"
+        "Возвращение\n\n"
+        "Он вернулся вечером.\n"
+    )
+    chapters = split_chapters(text, mode="blank")
+    assert [c.title for c in chapters] == [
+        "Вступление",
+        "Отъезд героя",
+        "Возвращение",
+    ]
+
+
+def test_split_chapters_regex_mode_and_broken_pattern_fallback():
+    text = "Текст\n== Часть 1 ==\nТело\n== Часть 2 ==\nТело\n"
+    chapters = split_chapters(text, mode="regex", pattern=r"^==\s*Часть")
+    assert [c.title for c in chapters] == [
+        "Вступление",
+        "== Часть 1 ==",
+        "== Часть 2 ==",
+    ]
+    # Битый шаблон откатывается в авто-эвристику, а не роняет разбиение.
+    fallback = split_chapters("Глава 1\nТело\n", mode="regex", pattern="([")
+    assert [c.title for c in fallback] == ["Глава 1"]
+
+
+def test_split_chapters_keyword_as_list():
+    text = "Глава 1\nТело\nЧасть 2\nТело\n"
+    chapters = split_chapters(text, ["глава", "часть"])
+    assert [c.title for c in chapters] == ["Глава 1", "Часть 2"]
