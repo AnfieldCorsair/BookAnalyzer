@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from itertools import pairwise
 
 __all__ = [
     "DayReadingStats",
@@ -30,6 +31,7 @@ __all__ = [
 ]
 
 _FINISHED_FRACTION = 0.97  # сегмент в последней главе не раньше этой доли — «закончена»
+_FINISHED_MIN_FINALE_SECONDS = 30.0  # минимум активного времени в финале (#25)
 
 
 def parse_iso_datetime(value: str) -> datetime | None:
@@ -116,6 +118,7 @@ class ReadingSession:
     book_words: int
     chapter_count: int
     segments: tuple[ReadingSegment, ...] = ()
+    author: str = ""  # из LoadedBook (#25); у старых записей пусто
 
     @property
     def duration_seconds(self) -> float:
@@ -141,15 +144,32 @@ class ReadingSession:
 
     @property
     def is_finished(self) -> bool:
-        """Сессия дочитала последнюю главу хотя бы до ``_FINISHED_FRACTION`` книги."""
+        """Сессия честно дочитала книгу до финала (#25).
+
+        Условия, кроме ≥97% книги в последней главе: прогресс внутри сессии
+        монотонный (сегменты по времени не отматываются назад по книге и
+        сессия заканчивается в финале — «прыгнул в конец и вернулся» не
+        засчитывается) и активное время в последней главе не меньше
+        ``_FINISHED_MIN_FINALE_SECONDS`` (случайно открытый финал — не финиш).
+        """
         if self.book_words <= 0 or self.chapter_count <= 0:
             return False
+        last = self.chapter_count - 1
         threshold = self.book_words * _FINISHED_FRACTION
-        return any(
-            segment.chapter_index == self.chapter_count - 1
-            and segment.word_to >= threshold
-            for segment in self.segments
-        )
+        finale = [s for s in self.segments if s.chapter_index == last]
+        if not any(s.word_to >= threshold for s in finale):
+            return False
+        if sum(s.duration_seconds for s in finale) < _FINISHED_MIN_FINALE_SECONDS:
+            return False
+        timed = [
+            s for s in self.segments if parse_iso_datetime(s.started_at) is not None
+        ]
+        if len(timed) != len(self.segments):
+            return False  # без валидных отметок монотонность не доказать
+        ordered = sorted(timed, key=lambda s: s.started_at)
+        if any(b.word_from < a.word_from for a, b in pairwise(ordered)):
+            return False
+        return bool(ordered) and ordered[-1].chapter_index == last
 
     @property
     def progress_fraction(self) -> float:
@@ -173,6 +193,7 @@ class ReadingSession:
             "book_words": self.book_words,
             "chapter_count": self.chapter_count,
             "segments": [segment.to_dict() for segment in self.segments],
+            "author": self.author,
         }
 
     @classmethod
@@ -197,12 +218,13 @@ class ReadingSession:
             book_words=_as_int(data.get("book_words")),
             chapter_count=_as_int(data.get("chapter_count")),
             segments=tuple(segments),
+            author=_as_str(data.get("author")),
         )
 
 
 @dataclass(frozen=True)
 class DayReadingStats:
-    """Итог одного календарного дня (день сегмента — по его началу)."""
+    """Итог одного календарного дня: сегменты разрезаются по локальным полуночам (#25)."""
 
     date: str  # YYYY-MM-DD в локальной зоне вызывающего
     seconds: float = 0.0
@@ -221,6 +243,7 @@ class ReadingBookStats:
 
     key: str
     title: str
+    author: str = ""
     seconds: float = 0.0
     words: int = 0
     sessions: int = 0
@@ -262,28 +285,69 @@ def _local_date(moment: datetime, tz) -> date:
     return moment.astimezone(tz).date() if tz is not None else moment.date()
 
 
+def _segment_day_pieces(segment: ReadingSegment, tz):
+    """Разрезать сегмент по локальным полуночам (#25).
+
+    Даёт ``(день, секунды, слова)`` на каждый календарный кусок: время —
+    по факту, слова делятся пропорционально времени (остаток — последнему
+    куску). Зона — ``tz`` или собственная зона сегмента (сессии хранят
+    смещение зоны читающего, см. ``ReaderWindow._now_iso``).
+    """
+    start = parse_iso_datetime(segment.started_at)
+    if start is None:
+        return
+    zone = tz if tz is not None else start.tzinfo
+    end = parse_iso_datetime(segment.ended_at)
+    if end is None or end <= start:
+        yield (_local_date(start, zone).isoformat(), segment.duration_seconds, segment.words_read)
+        return
+    total_seconds = (end - start).total_seconds()
+    total_words = segment.words_read
+    cursor = start.astimezone(zone)
+    end_local = end.astimezone(zone)
+    pieces: list[tuple[str, float]] = []
+    while cursor < end_local:
+        # Граница дня в зоне куска: полночь следующих суток тем же tzinfo.
+        next_day = cursor.date() + timedelta(days=1)
+        midnight = datetime(
+            next_day.year, next_day.month, next_day.day, tzinfo=cursor.tzinfo
+        )
+        piece_end = min(midnight, end_local)
+        pieces.append((cursor.date().isoformat(), (piece_end - cursor).total_seconds()))
+        cursor = piece_end
+    assigned = 0
+    for index, (day, seconds) in enumerate(pieces):
+        if index == len(pieces) - 1:
+            words = total_words - assigned
+        else:
+            words = round(total_words * seconds / total_seconds) if total_seconds else 0
+            assigned += words
+        yield (day, seconds, words)
+
+
 def daily_reading_stats(
     sessions: Iterable[ReadingSession], *, tz=None
 ) -> dict[str, DayReadingStats]:
-    """Дни (локальные даты) → время/слова/сессии/книги. Пустые дни отсутствуют."""
+    """Дни (локальные даты) → время/слова/сессии/книги. Пустые дни отсутствуют.
+
+    Сегмент, перешагнувший локальную полночь, атрибутируется обоим дням
+    пропорционально (#25); сессия при этом считается в обоих днях по разу.
+    """
     accumulated: dict[str, dict] = {}
     counted_sessions: set[tuple[str, str]] = set()  # (id сессии, день)
     for session in sessions:
         for segment in session.segments:
-            start = parse_iso_datetime(segment.started_at)
-            if start is None:
-                continue
-            day = _local_date(start, tz).isoformat()
-            entry = accumulated.setdefault(
-                day, {"seconds": 0.0, "words": 0, "sessions": 0, "books": set()}
-            )
-            entry["seconds"] += segment.duration_seconds
-            entry["words"] += segment.words_read
-            entry["books"].add(session.key)
-            marker = (session.id, day)
-            if marker not in counted_sessions:
-                counted_sessions.add(marker)
-                entry["sessions"] += 1
+            for day, seconds, words in _segment_day_pieces(segment, tz):
+                entry = accumulated.setdefault(
+                    day, {"seconds": 0.0, "words": 0, "sessions": 0, "books": set()}
+                )
+                entry["seconds"] += seconds
+                entry["words"] += words
+                entry["books"].add(session.key)
+                marker = (session.id, day)
+                if marker not in counted_sessions:
+                    counted_sessions.add(marker)
+                    entry["sessions"] += 1
     return {
         day: DayReadingStats(
             date=day,
@@ -349,11 +413,14 @@ def book_reading_totals(
         if session.ended_at >= latest_title_at.get(session.key, ""):
             latest_title_at[session.key] = session.ended_at
             title = session.title or merged.title
+            author = session.author or merged.author
         else:
             title = merged.title
+            author = merged.author
         totals[session.key] = ReadingBookStats(
             key=session.key,
             title=title,
+            author=author,
             seconds=merged.seconds + seconds,
             words=merged.words + session.words_read,
             sessions=merged.sessions + 1,

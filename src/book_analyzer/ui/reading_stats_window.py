@@ -243,6 +243,8 @@ class ReadingStatsWindow(QWidget):
         self.books_table.setRowCount(len(ordered))
         for row, book in enumerate(ordered):
             title = self._titles.get(book.key) or book.title or book.key
+            if book.author and book.author not in title:
+                title = f"{book.author} — {title}"  # автор из LoadedBook (#25)
             progress = (
                 "закончена"
                 if book.finished
@@ -263,6 +265,8 @@ class ReadingStatsWindow(QWidget):
         self.recent_list.clear()
         for session in sorted(sessions, key=lambda s: s.ended_at, reverse=True)[:10]:
             title = self._titles.get(session.key) or session.title or session.path
+            if session.author and session.author not in title:
+                title = f"{session.author} — {title}"
             moment = parse_iso_datetime(session.ended_at)
             stamp = moment.strftime("%d.%m %H:%M") if moment else session.ended_at
             self.recent_list.addItem(

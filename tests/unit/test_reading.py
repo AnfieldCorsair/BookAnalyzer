@@ -162,3 +162,116 @@ def test_session_from_dict_tolerant():
     assert len(session.segments) == 1 and session.segments[0].words_read == 4
     with pytest.raises(TypeError):
         ReadingSession.from_dict("не словарь")  # type: ignore[arg-type]
+
+
+# --- #25: полуночи, строгий финиш, автор, компакция ---------------------------
+def test_segment_split_at_local_midnight():
+    zone = timezone(timedelta(hours=3))
+    day = date(2026, 5, 20)
+    start = datetime.combine(day, time(23, 0), tzinfo=zone)
+    seg = ReadingSegment(
+        chapter_index=0,
+        started_at=start.isoformat(),
+        ended_at=(start + timedelta(hours=2)).isoformat(),  # 23:00 -> 01:00
+        word_from=0,
+        word_to=100,
+    )
+    session = _session("night", "b1", [seg])
+    daily = daily_reading_stats([session], tz=zone)
+    assert set(daily) == {"2026-05-20", "2026-05-21"}
+    assert daily["2026-05-20"].seconds == pytest.approx(3600)
+    assert daily["2026-05-21"].seconds == pytest.approx(3600)
+    assert daily["2026-05-20"].words + daily["2026-05-21"].words == 100
+    assert daily["2026-05-20"].sessions == 1
+    assert daily["2026-05-21"].sessions == 1  # сессия видна в обоих днях
+    # Без tz день берётся из собственной зоны сегмента (смещение сохранено).
+    daily_local = daily_reading_stats([session])
+    assert set(daily_local) == {"2026-05-20", "2026-05-21"}
+
+
+def test_finished_requires_monotonic_and_finale_time():
+    # Телепорт в финал на 5 секунд — не финиш.
+    teleported = _session("t", "b1", [_seg(TODAY, 0, 0.1, 2, 900, 990)])
+    assert teleported.is_finished is False
+    # Финал, затем откат в начало — не монотонно, не финиш.
+    rolled_back = _session(
+        "r",
+        "b1",
+        [
+            _seg(TODAY, 0, 10, 2, 800, 990),
+            _seg(TODAY, 20, 10, 0, 0, 100),
+        ],
+    )
+    assert rolled_back.is_finished is False
+    # Честное прохождение: монотонно, финал читается дольше порога.
+    honest = _session(
+        "h",
+        "b1",
+        [
+            _seg(TODAY, 0, 20, 0, 0, 400),
+            _seg(TODAY, 30, 20, 1, 400, 700),
+            _seg(TODAY, 60, 5, 2, 700, 990),
+        ],
+    )
+    assert honest.is_finished is True  # 5 мин в финале ≥ 30 c
+    # Монотонно и долго в финале, но рубеж < 97% — не финиш.
+    short = _session("s", "b1", [_seg(TODAY, 0, 40, 2, 700, 960)])
+    assert short.is_finished is False
+
+
+def test_session_author_roundtrip_and_totals():
+    session = _session("a1", "b1", [_seg(TODAY, 0, 10, 0, 0, 100)], title="Книга")
+    session = ReadingSession(
+        id=session.id,
+        book_id=session.book_id,
+        path=session.path,
+        title=session.title,
+        started_at=session.started_at,
+        ended_at=session.ended_at,
+        book_words=session.book_words,
+        chapter_count=session.chapter_count,
+        segments=session.segments,
+        author="Автор Книги",
+    )
+    restored = ReadingSession.from_dict(session.to_dict())
+    assert restored.author == "Автор Книги"
+    totals = book_reading_totals([session])
+    assert totals["b1"].author == "Автор Книги"
+    # Старые записи без author читаются с пустым значением.
+    legacy = ReadingSession.from_dict({"id": "old", "title": "Старая"})
+    assert legacy.author == ""
+
+
+def test_store_compacts_old_sessions_and_caps_total(tmp_path):
+    from book_analyzer import reading_store as store_module
+
+    path = tmp_path / "reading_log.json"
+    store = ReadingStore(path)
+    old_day = date.today() - timedelta(days=store_module.COMPACT_AFTER_DAYS + 30)
+    old_segments = [
+        _seg(old_day, 0, 10, 0, 0, 100),
+        _seg(old_day, 30, 10, 0, 100, 250),
+        _seg(old_day, 60, 10, 1, 250, 400),
+    ]
+    old_session = _session("old1", "b1", old_segments)
+    assert store.append_session(old_session)
+    reloaded = ReadingStore(path)
+    sessions = reloaded.list_sessions()
+    assert len(sessions) == 1
+    assert len(sessions[0].segments) == 1  # сегменты свёрнуты компакцией
+    assert sessions[0].words_read == 400  # слова сохранены
+    assert sessions[0].active_seconds == pytest.approx(30 * 60)  # длительность тоже
+
+    # Потолок числа сессий: самые старые выбрасываются.
+    original_cap = store_module.MAX_SESSIONS
+    store_module.MAX_SESSIONS = 5
+    try:
+        capped = ReadingStore(tmp_path / "cap.json")
+        for index in range(9):
+            seg = _seg(TODAY - timedelta(days=index), 0, 10, 0, 0, 10)
+            capped.append_session(_session(f"c{index}", "b1", [seg]))
+        stored = capped.list_sessions()
+        assert len(stored) == 5
+        assert {s.id for s in stored} == {"c0", "c1", "c2", "c3", "c4"}  # новейшие
+    finally:
+        store_module.MAX_SESSIONS = original_cap

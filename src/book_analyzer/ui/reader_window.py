@@ -8,7 +8,7 @@ import logging
 import time
 import uuid
 from dataclasses import replace as dataclass_replace
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
@@ -96,7 +96,13 @@ def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    """Локальное время с сохранением смещения зоны в ISO (#25).
+
+    Раньше писалось UTC: сегмент у полуночи локального времени попадал
+    не в тот день журнала. Теперь отметка несёт зону читающего —
+    агрегаты без явного tz атрибутируют день по ней же.
+    """
+    return datetime.now().astimezone().isoformat()
 
 
 def _iso_seconds_between(start: str, end: str) -> float:
@@ -218,12 +224,17 @@ class ReaderWindow(QWidget):
         chapters: list[Chapter] | None = None,
         chapter_spans: list[tuple[int, int]] | tuple[tuple[int, int], ...] | None = None,
         reading_store: ReadingStore | None = None,
+        book_title: str = "",
+        book_author: str = "",
     ) -> None:
         super().__init__(parent)
         self._config = config
         ensure_fonts_registered(config)
         self._filepath = filepath
         self._reading_store = reading_store
+        # Название/автор из LoadedBook (#25): журнал пишет их, а не имя файла.
+        self._book_title = book_title
+        self._book_author = book_author
         self._full_text = text
         self._chapter_options = config.chapter_options()
         # EPUB приносит главы готовыми (по spine); .txt режется по настройкам оглавления.
@@ -649,7 +660,8 @@ class ReaderWindow(QWidget):
             id=uuid.uuid4().hex[:16],
             book_id=self._book_id,
             path=self._filepath,
-            title=Path(self._filepath).stem,
+            title=self._book_title or Path(self._filepath).stem,
+            author=self._book_author,
             started_at=self._session_started_at,
             ended_at=now,
             book_words=self._total_words,

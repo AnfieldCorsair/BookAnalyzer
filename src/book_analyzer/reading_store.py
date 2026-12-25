@@ -17,11 +17,15 @@ import json
 import logging
 import shutil
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from book_analyzer.core.reading import ReadingSession
+from book_analyzer.core.reading import ReadingSegment, ReadingSession, parse_iso_datetime
 
 STORE_VERSION = 1
+
+MAX_SESSIONS = 10_000  # потолок журнала: старше — выбрасываются (#25)
+COMPACT_AFTER_DAYS = 365  # старше — сегменты сворачиваются в один (#25)
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +94,66 @@ class ReadingStore:
         logger.info("Бэкап исходного файла журнала чтения: %s", backup)
         self._needs_backup = False
 
+    # --- компакция ----------------------------------------------------------
+
+    def _compact(self) -> None:
+        """Ужать журнал перед записью (#25): потолок числа сессий + свёртка.
+
+        Старые сверх ``COMPACT_AFTER_DAYS`` сессии теряют детализацию
+        сегментов: остаётся один синтетический сегмент с суммарными
+        словами и длительностью (итоги дней/книг при этом не страдают —
+        длительность синтетики равна сумме длительностей исходных).
+        Сессий сверх ``MAX_SESSIONS`` самые старые выбрасываются.
+        """
+        if len(self._sessions) > MAX_SESSIONS:
+            ordered = sorted(self._sessions, key=lambda s: s.started_at)
+            self._sessions = ordered[-MAX_SESSIONS:]
+        cutoff = datetime.now(timezone.utc) - timedelta(days=COMPACT_AFTER_DAYS)
+        compacted: list[ReadingSession] = []
+        for session in self._sessions:
+            started = parse_iso_datetime(session.started_at)
+            if (
+                started is None
+                or started >= cutoff
+                or len(session.segments) <= 1
+            ):
+                compacted.append(session)
+                continue
+            first = session.segments[0]
+            last = session.segments[-1]
+            total_seconds = session.active_seconds
+            start_dt = parse_iso_datetime(first.started_at)
+            end_dt = start_dt + timedelta(seconds=total_seconds)
+            words = session.words_read
+            word_from = min(s.word_from for s in session.segments)
+            synthetic = ReadingSegment(
+                chapter_index=last.chapter_index,
+                started_at=first.started_at,
+                ended_at=end_dt.isoformat(),
+                word_from=word_from,
+                word_to=word_from + words,
+            )
+            compacted.append(
+                ReadingSession(
+                    id=session.id,
+                    book_id=session.book_id,
+                    path=session.path,
+                    title=session.title,
+                    started_at=session.started_at,
+                    ended_at=session.ended_at,
+                    book_words=session.book_words,
+                    chapter_count=session.chapter_count,
+                    segments=(synthetic,),
+                    author=session.author,
+                )
+            )
+        self._sessions = compacted
+
     # --- запись -------------------------------------------------------------
 
     def save(self) -> bool:
         """Записать стор; ``False`` + ``last_save_error`` при неудаче."""
+        self._compact()
         self.last_save_error = None
         tmp_path = self.path.with_name(self.path.name + ".tmp")
         try:
