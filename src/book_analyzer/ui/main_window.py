@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self._text = ""
         self._filepath: str | None = None
         self._book_chapters: list[Chapter] | None = None
+        self._book_chapter_spans: tuple[tuple[int, int], ...] | None = None
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
         self._folder_search_window: FolderSearchWindow | None = None
@@ -411,6 +412,14 @@ class MainWindow(QMainWindow):
         self._text = text
         self._filepath = filepath
         self._book_chapters = list(chapters) if chapters else None
+        self._book_chapter_spans = (
+            loaded.chapter_spans
+            if loaded is not None
+            and loaded.chapter_spans
+            and chapters is not None
+            and len(loaded.chapter_spans) == len(chapters)
+            else None
+        )
         self.filename_label.setText(
             Path(filepath).name if filepath else "Файл не выбран"
         )
@@ -1736,6 +1745,7 @@ class MainWindow(QMainWindow):
                 self._config,
                 self._filepath,
                 chapters=self._book_chapters,
+                chapter_spans=self._book_chapter_spans,
                 reading_store=self._reading_store,
             )
         )
@@ -1761,6 +1771,7 @@ class MainWindow(QMainWindow):
                 chapter,
                 float(bookmark.get("yview", 0.0)),
                 chapters=self._book_chapters,
+                chapter_spans=self._book_chapter_spans,
                 reading_store=self._reading_store,
             )
         )

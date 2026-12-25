@@ -102,6 +102,31 @@ class ProofreadIssue:
     line_number: int
 
 
+def join_chapters_with_spans(
+    chapters,
+) -> tuple[str, tuple[tuple[int, int], ...]]:
+    """Склеить главы в текст ``title\\n\\ncontent`` и вернуть спаны тел глав.
+
+    Спаны строятся здесь, при склейке, а не поиском подстроки тела в готовом
+    тексте (полировка #21): дубли пустых/одинаковых глав получают точные
+    позиции, поиск по ним не путает соседние главы.
+    """
+    parts: list[str] = []
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for index, chapter in enumerate(chapters):
+        if index:
+            parts.append("\n\n")
+            pos += 2
+        head = f"{chapter.title}\n\n"
+        parts.append(head)
+        pos += len(head)
+        spans.append((pos, pos + len(chapter.content)))
+        parts.append(chapter.content)
+        pos += len(chapter.content)
+    return "".join(parts), tuple(spans)
+
+
 def sentence_preview(text: str, width: int = 60) -> str:
     """Предпросмотр предложения как в legacy UI: первые ``width`` символов + «...»."""
     return (text[:width] + "...") if len(text) > width else text

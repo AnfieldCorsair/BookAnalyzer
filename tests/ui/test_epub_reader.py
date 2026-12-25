@@ -210,3 +210,18 @@ def test_broken_epub_shows_error_and_loads_nothing(
     assert main_window.load_book(str(path)) is False
     assert errors
     assert main_window.text == ""
+
+
+def test_reader_uses_extraction_spans_from_epub_load(qtbot, main_window, tmp_path):
+    # #21: спаны из извлечения доезжают до читалки — глобальный поиск
+    # атрибутирует совпадения без подстрочного поиска тел глав.
+    path = write_epub(tmp_path)
+    assert main_window.load_book(str(path)) is True
+    reader = main_window.open_reader()
+    assert reader is not None
+    assert reader._extraction_spans is not None
+    assert len(reader._extraction_spans) == len(reader.chapters)
+    for chapter, (start, end) in zip(reader.chapters, reader._extraction_spans):
+        assert reader._full_text[start:end] == chapter.content
+    hits = reader.run_global_search("тишина")
+    assert hits and hits[0].chapter_index == 1

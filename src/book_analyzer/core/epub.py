@@ -20,7 +20,7 @@ from io import BytesIO
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
-from .models import Chapter
+from .models import Chapter, join_chapters_with_spans
 
 # Суммарный распакованный размер разумной книги; защита от zip-бомб.
 MAX_EPUB_UNPACKED_SIZE = 256 * 1024 * 1024
@@ -291,7 +291,7 @@ def parse_epub(data: bytes) -> EpubBook:
 
 def epub_to_text(book: EpubBook) -> str:
     """Склеить главы в единый текст (для статистики/аналитики)."""
-    return "\n\n".join(f"{c.title}\n\n{c.content}" for c in book.chapters)
+    return join_chapters_with_spans(book.chapters)[0]
 
 
 def _cover_href(opf_raw: bytes) -> tuple[str, str] | None:
