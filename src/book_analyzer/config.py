@@ -172,15 +172,26 @@ class ConfigManager:
         self.config.update(values)
         self.save_config()
 
-    def save_bookmark(self, filepath: str, chapter_idx: int, y_pos: float) -> None:
+    def save_bookmark(
+        self,
+        filepath: str,
+        chapter_idx: int,
+        y_pos: float,
+        chapter_id: str = "",
+    ) -> None:
         if "bookmarks" not in self.config or not isinstance(
             self.config["bookmarks"], dict
         ):
             self.config["bookmarks"] = {}
-        self.config["bookmarks"][filepath] = {
+        bookmark: dict[str, Any] = {
             "chapter": chapter_idx,
             "yview": y_pos,
         }
+        if chapter_id:
+            # Устойчивый id главы (EPUB spine href): индекс при
+            # переупорядочивании глав может указать не туда, id — нет.
+            bookmark["chapter_id"] = chapter_id
+        self.config["bookmarks"][filepath] = bookmark
         self.save_config()
 
     def get_book_typography(self, filepath: str | None) -> dict[str, Any] | None:

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
@@ -53,6 +54,7 @@ from book_analyzer.core import (
     MAX_QUOTE_LENGTH,
     Annotation,
     Chapter,
+    book_id_for_path,
     chapters_containing,
     create_anchor,
     export_markdown,
@@ -190,6 +192,11 @@ class ReaderWindow(QWidget):
                 empty_title="Весь текст / Без глав",
             )
         )
+        # Устойчивые идентификаторы: книга — хэш содержимого, главы —
+        # chapter_id источника (EPUB spine href; у .txt пустые строки).
+        self._book_id = book_id_for_path(filepath) if filepath else ""
+        self._chapter_ids: list[str] = [c.chapter_id for c in self._chapters]
+        self._last_deleted: Annotation | None = None
         self._current_index = 0
         self._loading = False
         self._typography_syncing = False
@@ -206,7 +213,7 @@ class ReaderWindow(QWidget):
         # Кэш разрешённых позиций цитат: id -> ((глава, цитата, prefix, suffix), (start, end)|None).
         # Отпечаток в ключе сам инвалидирует запись при изменении аннотации.
         self._anchor_cache: dict[
-            str, tuple[tuple[int, str, str, str], tuple[int, int] | None]
+            str, tuple[tuple[int, str, str, str, str], tuple[int, int] | None]
         ] = {}
         self._segment_offsets: list[int] = []
 
@@ -483,7 +490,19 @@ class ReaderWindow(QWidget):
         return pane
 
     def annotations_for_book(self) -> list[Annotation]:
-        return self._annotations.list_for_book(self._filepath)
+        return self._annotations.list_for_book(
+            self._filepath, self._book_id or None
+        )
+
+    def _effective_chapter_index(self, annotation: Annotation) -> int:
+        """Актуальный индекс главы: по ``chapter_id``, иначе сохранённый.
+
+        Индекс в аннотации мог устареть при переупорядочивании spine
+        при реэкспорте EPUB — устойчивый id находит главу заново.
+        """
+        if annotation.chapter_id and annotation.chapter_id in self._chapter_ids:
+            return self._chapter_ids.index(annotation.chapter_id)
+        return annotation.chapter_index
 
     def _refresh_annotations_list(self) -> None:
         if not hasattr(self, "annotations_list"):
@@ -497,7 +516,7 @@ class ReaderWindow(QWidget):
                 query not in annotation.note.casefold()
             ):
                 continue
-            chapter = annotation.chapter_index
+            chapter = self._effective_chapter_index(annotation)
             title = (
                 self._chapters[chapter].title
                 if 0 <= chapter < len(self._chapters)
@@ -560,7 +579,10 @@ class ReaderWindow(QWidget):
             )
             return None
         duplicate = self._annotations.find_duplicate(
-            self._filepath, chapter_index, cleaned
+            self._filepath,
+            chapter_index,
+            cleaned,
+            self._book_id or None,
         )
         if duplicate is not None:
             if note and not duplicate.note.strip():
@@ -572,7 +594,9 @@ class ReaderWindow(QWidget):
         start, end, prefix, suffix = anchor
         annotation = Annotation(
             book_path=self._filepath,
+            book_id=self._book_id,
             chapter_index=chapter_index,
+            chapter_id=self._chapter_ids[chapter_index],
             quote=content[start:end],
             prefix=prefix,
             suffix=suffix,
@@ -627,25 +651,60 @@ class ReaderWindow(QWidget):
         return True
 
     def _delete_annotation_with_confirmation(self, annotation: Annotation) -> bool:
-        """Удаление из UI — с подтверждением (случайный клик не стирает)."""
+        """Удаление из UI — с подтверждением и предложением отмены."""
         snippet = annotation.quote.replace("\n", " ").strip()[:70]
         answer = QMessageBox.question(
             self,
             "Удалить выделение?",
-            f"Удалить выделение «{snippet}»?\nДействие нельзя отменить.",
+            f"Удалить выделение «{snippet}»?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        if answer == QMessageBox.StandardButton.Yes:
-            return self.remove_annotation(annotation.id)
-        return False
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._last_deleted = annotation
+        if not self.remove_annotation(annotation.id):
+            self._last_deleted = None
+            return False
+        undo = QMessageBox.question(
+            self,
+            "Выделение удалено",
+            "Отменить удаление?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if undo == QMessageBox.StandardButton.Yes:
+            self._restore_last_deleted()
+            return False
+        self._last_deleted = None
+        return True
+
+    def _restore_last_deleted(self) -> bool:
+        """Undo последнего удаления в этой сессии читалки."""
+        annotation = self._last_deleted
+        if annotation is None:
+            return False
+        self._last_deleted = None
+        self._annotations.add(annotation)
+        self._warn_if_annotations_not_saved()
+        self._anchor_cache.pop(annotation.id, None)
+        self._refresh_annotations_list()
+        self._reload_preserving_position()
+        return True
 
     def export_annotations_markdown(self) -> str:
         book_title = (
             Path(self._filepath).name if self._filepath else "Книга"
         )
+        # Группировка экспорта — по актуальным индексам глав (chapter_id).
+        remapped = [
+            dataclass_replace(
+                a, chapter_index=self._effective_chapter_index(a)
+            )
+            for a in self.annotations_for_book()
+        ]
         return export_markdown(
-            self.annotations_for_book(),
+            remapped,
             [c.title for c in self._chapters],
             book_title,
         )
@@ -680,8 +739,10 @@ class ReaderWindow(QWidget):
         Текст книги в жизни окна не меняется; отпечаток (глава+цитата+
         контекст) в ключе сам инвалидирует запись после правки аннотации.
         """
+        effective_index = self._effective_chapter_index(annotation)
         fingerprint = (
-            annotation.chapter_index,
+            effective_index,
+            annotation.chapter_id,
             annotation.quote,
             annotation.prefix,
             annotation.suffix,
@@ -690,9 +751,9 @@ class ReaderWindow(QWidget):
         if cached is not None and cached[0] == fingerprint:
             return cached[1]
         resolved: tuple[int, int] | None = None
-        if 0 <= annotation.chapter_index < len(self._chapters):
+        if 0 <= effective_index < len(self._chapters):
             resolved = resolve_anchor(
-                self._chapters[annotation.chapter_index].content, annotation
+                self._chapters[effective_index].content, annotation
             )
         self._anchor_cache[annotation.id] = (fingerprint, resolved)
         return resolved
@@ -707,7 +768,7 @@ class ReaderWindow(QWidget):
         """
         if not self._filepath or not hasattr(self, "text_area"):
             return
-        chapter_index = annotation.chapter_index
+        chapter_index = self._effective_chapter_index(annotation)
         if not (0 <= chapter_index < len(self._chapters)):
             return
         if not self._is_continuous() and chapter_index != self._current_index:
@@ -745,7 +806,7 @@ class ReaderWindow(QWidget):
             return None
         chapter_index, offset = self._content_offset_at(cursor.position())
         for annotation in self.annotations_for_book():
-            if annotation.chapter_index != chapter_index:
+            if self._effective_chapter_index(annotation) != chapter_index:
                 continue
             resolved = self._resolve_annotation(annotation)
             if resolved and resolved[0] <= offset < resolved[1]:
@@ -760,40 +821,41 @@ class ReaderWindow(QWidget):
     def jump_to_annotation(self, annotation_id: str) -> bool:
         """Перейти к цитате: глава + выделение диапазона в документе."""
         annotation = self._annotations.get(annotation_id)
-        if annotation is None or not (
-            0 <= annotation.chapter_index < len(self._chapters)
-        ):
+        if annotation is None:
             return False
-        chapter = self._chapters[annotation.chapter_index]
+        chapter_index = self._effective_chapter_index(annotation)
+        if not (0 <= chapter_index < len(self._chapters)):
+            return False
+        chapter = self._chapters[chapter_index]
         resolved = self._resolve_annotation(annotation)
         if resolved is None:
             return False
         start, end = resolved
         in_continuous_doc = self._is_continuous() and self._continuous_built
         if not in_continuous_doc and (
-            annotation.chapter_index != self._current_index or self._is_continuous()
+            chapter_index != self._current_index or self._is_continuous()
         ):
             fraction = start / max(1, len(chapter.content))
             self.load_chapter(
-                annotation.chapter_index, fraction if self._is_continuous() else 0.0
+                chapter_index, fraction if self._is_continuous() else 0.0
             )
         cursor = QTextCursor(self.text_area.document())
-        cursor.setPosition(self._doc_position(annotation.chapter_index, start))
+        cursor.setPosition(self._doc_position(chapter_index, start))
         cursor.setPosition(
-            self._doc_position(annotation.chapter_index, end),
+            self._doc_position(chapter_index, end),
             QTextCursor.KeepAnchor,
         )
         self.text_area.setTextCursor(cursor)
         self.text_area.ensureCursorVisible()
-        if in_continuous_doc and self._current_index != annotation.chapter_index:
+        if in_continuous_doc and self._current_index != chapter_index:
             # Скролл мог не обновить «текущую» главу (цитата у края экрана) —
             # переход по заметке означает именно её главу.
-            self._current_index = annotation.chapter_index
+            self._current_index = chapter_index
             self._loading = True
-            if self.chapter_list.currentRow() != annotation.chapter_index:
-                self.chapter_list.setCurrentRow(annotation.chapter_index)
+            if self.chapter_list.currentRow() != chapter_index:
+                self.chapter_list.setCurrentRow(chapter_index)
             self._loading = False
-            self._sync_chapter_header(annotation.chapter_index)
+            self._sync_chapter_header(chapter_index)
         return True
 
     def _selected_annotation_from_list(self) -> Annotation | None:
@@ -1380,8 +1442,14 @@ class ReaderWindow(QWidget):
         """Сохранить главу и долю внутри неё (0..1) в конфиг."""
         if not self._filepath:
             return False
+        chapter_id = ""
+        if 0 <= self._current_index < len(self._chapter_ids):
+            chapter_id = self._chapter_ids[self._current_index]
         self._config.save_bookmark(
-            self._filepath, self._current_index, self._current_fraction()
+            self._filepath,
+            self._current_index,
+            self._current_fraction(),
+            chapter_id,
         )
         return True
 

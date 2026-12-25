@@ -106,6 +106,42 @@ def test_read_book_full_epub_and_txt(tmp_path):
     assert "Текст." in text
 
 
+def test_parse_epub_rejects_drm_with_clear_error():
+    data = make_epub_bytes(
+        {"a.xhtml": CHAPTER_ONE},
+        extra_files={"META-INF/encryption.xml": "<encryption/>"},
+    )
+    with pytest.raises(EpubError, match="DRM"):
+        parse_epub(data)
+
+
+def test_parse_epub_chapter_ids_and_image_markers():
+    doc = xhtml(
+        "<h1>Иллюстрации</h1>"
+        '<p>Схема дома <img src="plan.png" alt="план этажа"/> и фото ниже.</p>'
+        '<p><img src="photo.jpg"/></p>'
+        "<table><tr><td>ячейка один</td><td>ячейка два</td></tr></table>"
+    )
+    data = make_epub_bytes({"text/ch1.xhtml": doc})
+    book = parse_epub(data)
+    chapter = book.chapters[0]
+    assert chapter.chapter_id.endswith("text/ch1.xhtml")  # устойчивый id spine
+    assert "[изображение: план этажа]" in chapter.content
+    assert "[изображение]" in chapter.content  # без alt — всё равно маркер
+    assert "ячейка один" in chapter.content and "ячейка два" in chapter.content
+
+
+def test_epub_word_count_counts_headings_once():
+    from book_analyzer.core import basic_stats
+
+    book = parse_epub(sample_epub())
+    flat = epub_to_text(book)
+    expected = sum(
+        len(f"{c.title}\n{c.content}".split()) for c in book.chapters
+    )
+    assert basic_stats(flat).words == expected  # заголовки не удвоены
+
+
 def test_epub_to_text_roundtrips_headings():
     text = epub_to_text(parse_epub(sample_epub()))
     assert text.startswith("Глава 1. Химик\n")

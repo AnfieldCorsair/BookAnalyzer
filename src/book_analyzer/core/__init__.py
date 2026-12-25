@@ -51,7 +51,14 @@ from .models import (
     sentence_preview,
 )
 from .stats import basic_stats, format_int, format_reading_time
-from .text_io import decode_book_bytes, read_book, read_book_bytes, read_book_full
+from .text_io import (
+    book_id_for_bytes,
+    book_id_for_path,
+    decode_book_bytes,
+    read_book,
+    read_book_bytes,
+    read_book_full,
+)
 
 __all__ = [
     "DOUBLE_SPACE_LABEL",
@@ -74,6 +81,8 @@ __all__ = [
     "SentenceInfo",
     "WordCount",
     "basic_stats",
+    "book_id_for_bytes",
+    "book_id_for_path",
     "chapters_containing",
     "clamp_chapter_index",
     "count_mentions",

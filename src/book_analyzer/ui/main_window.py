@@ -52,6 +52,9 @@ class MainWindow(QMainWindow):
         self._book_chapters: list[Chapter] | None = None
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
+        # Кэш закрытой аналитики для той же книги: вкладки уже посчитаны,
+        # пересчитывать с нуля при каждом открытии не нужно.
+        self._analytics_cache: tuple[tuple, AnalyticsWindow] | None = None
 
         self.setObjectName("mainWindow")
         self.setWindowTitle(f"Анализатор текста — BookAnalyzer {__version__}")
@@ -332,13 +335,39 @@ class MainWindow(QMainWindow):
 
     def _dispose_analytics(self) -> None:
         analytics = self._analytics_window
+        self._analytics_window = None
+        if self._analytics_cache is not None and (
+            analytics is None or self._analytics_cache[1] is analytics
+        ):
+            cached = self._analytics_cache[1]
+            self._analytics_cache = None
+            if cached is not analytics:
+                self._stack.removeWidget(cached)
+                cached.hide()
+                cached.deleteLater()
         if analytics is None:
             return
         self._stack.removeWidget(analytics)
         analytics.hide()
         analytics.deleteLater()
-        self._analytics_window = None
         self._stack.setCurrentWidget(self.home_page)
+
+    def _retire_analytics(self) -> None:
+        """Закрыть аналитику, но сохранить виджет в кэше для той же книги."""
+        analytics = self._analytics_window
+        if analytics is None:
+            return
+        self._stack.removeWidget(analytics)
+        analytics.hide()
+        self._analytics_window = None
+        self._analytics_cache = (self._analytics_book_key(), analytics)
+
+    def _analytics_book_key(self) -> tuple:
+        fingerprint = tuple(
+            (c.chapter_id, c.title, len(c.content))
+            for c in (self._book_chapters or ())
+        )
+        return (self._filepath, len(self._text), fingerprint)
 
     def _show_home(self) -> None:
         # Возврат домой: закладка читалки уже сохранена (hideEvent) —
@@ -352,7 +381,7 @@ class MainWindow(QMainWindow):
         return self._stack.currentWidget() is self.home_page
 
     def _show_reader(self, reader: ReaderWindow) -> ReaderWindow:
-        self._dispose_analytics()
+        self._retire_analytics()
         self._dispose_reader()
         reader.back_requested.connect(self._show_home)
         self._reader_window = reader
@@ -379,13 +408,19 @@ class MainWindow(QMainWindow):
         bookmark = self._config.get_bookmark(self._filepath)
         if not bookmark:
             return None
+        chapter = int(bookmark.get("chapter", 0))
+        chapter_id = str(bookmark.get("chapter_id") or "")
+        if chapter_id and self._book_chapters:
+            ids = [c.chapter_id for c in self._book_chapters]
+            if chapter_id in ids:
+                chapter = ids.index(chapter_id)  # spine мог переупорядочиться
         return self._show_reader(
             ReaderWindow(
                 self,
                 self._text,
                 self._config,
                 self._filepath,
-                int(bookmark.get("chapter", 0)),
+                chapter,
                 float(bookmark.get("yview", 0.0)),
                 chapters=self._book_chapters,
             )
@@ -394,13 +429,29 @@ class MainWindow(QMainWindow):
     def open_analytics(self) -> AnalyticsWindow | None:
         if not self._text:
             return None
-        self._dispose_analytics()
+        if self._analytics_window is not None:
+            self._stack.setCurrentWidget(self._analytics_window)
+            return self._analytics_window
         self._dispose_reader()
+        key = self._analytics_book_key()
+        cached = self._analytics_cache
+        if cached is not None and cached[0] == key:
+            analytics = cached[1]  # вкладки уже посчитаны — не пересчитываем
+            self._analytics_window = analytics
+            self._stack.addWidget(analytics)
+            self._stack.setCurrentWidget(analytics)
+            return analytics
+        if cached is not None:
+            self._analytics_cache = None
+            self._stack.removeWidget(cached[1])
+            cached[1].hide()
+            cached[1].deleteLater()
         analytics = AnalyticsWindow(
             self, self._text, self._config, chapters=self._book_chapters
         )
         analytics.back_requested.connect(self._show_home)
         self._analytics_window = analytics
+        self._analytics_cache = (key, analytics)
         self._stack.addWidget(analytics)
         self._stack.setCurrentWidget(analytics)
         return analytics

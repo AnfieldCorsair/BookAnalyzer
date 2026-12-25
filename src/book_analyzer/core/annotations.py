@@ -40,7 +40,14 @@ def now_iso() -> str:
 
 @dataclass
 class Annotation:
-    """Выделенный фрагмент книги с необязательной заметкой."""
+    """Выделенный фрагмент книги с необязательной заметкой.
+
+    Привязка к книге — ``book_id`` (хэш содержимого) в первую очередь и
+    ``book_path`` для легаси/отладки; к главе — ``chapter_id`` (у EPUB
+    путь документа в архиве) в первую очередь и ``chapter_index`` как
+    запасной/легаси вариант. Позиционные индексы ломаются при
+    переупорядочивании spine — устойчивые id нет.
+    """
 
     book_path: str
     chapter_index: int
@@ -49,6 +56,8 @@ class Annotation:
     suffix: str = ""
     note: str = ""
     color: str = DEFAULT_COLOR
+    book_id: str = ""
+    chapter_id: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
@@ -64,7 +73,9 @@ class Annotation:
         return {
             "id": self.id,
             "book_path": self.book_path,
+            "book_id": self.book_id,
             "chapter_index": self.chapter_index,
+            "chapter_id": self.chapter_id,
             "quote": self.quote,
             "prefix": self.prefix,
             "suffix": self.suffix,
@@ -104,7 +115,9 @@ class Annotation:
         color = str(data.get("color") or DEFAULT_COLOR)
         return cls(
             book_path=str(data.get("book_path") or ""),
+            book_id=str(data.get("book_id") or ""),
             chapter_index=chapter_index,
+            chapter_id=str(data.get("chapter_id") or ""),
             quote=quote,
             prefix=str(data.get("prefix") or ""),
             suffix=str(data.get("suffix") or ""),
@@ -199,20 +212,27 @@ def resolve_anchor(content: str, annotation: Annotation) -> tuple[int, int] | No
     return best, best + end_offset
 
 
+def _normalize_whitespace(text: str) -> str:
+    """Схлопнуть все пробельные прогоны в одиночные пробелы."""
+    return " ".join(text.split())
+
+
 def find_duplicate(
     annotations: list[Annotation], chapter_index: int, quote: str
 ) -> Annotation | None:
     """Существующая аннотация с той же цитатой в той же главе, если есть.
 
+    Сравнение — после нормализации пробелов: фраза, отличающаяся лишь
+    отступами/переносами строк, дублем не плодит вторую заметку.
     Фильтрацию по книге делает вызывающий (стор нормализует пути).
     """
-    cleaned = quote.strip()
+    cleaned = _normalize_whitespace(quote)
     if not cleaned:
         return None
     for annotation in annotations:
         if (
             annotation.chapter_index == chapter_index
-            and annotation.quote.strip() == cleaned
+            and _normalize_whitespace(annotation.quote) == cleaned
         ):
             return annotation
     return None

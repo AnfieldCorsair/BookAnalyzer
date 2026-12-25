@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from .epub import EpubError, epub_to_text, is_epub_bytes, parse_epub
@@ -11,11 +12,31 @@ from .models import Chapter
 
 __all__ = [
     "EpubError",
+    "book_id_for_bytes",
+    "book_id_for_path",
     "decode_book_bytes",
     "read_book",
     "read_book_bytes",
     "read_book_full",
 ]
+
+
+def book_id_for_bytes(data: bytes) -> str:
+    """Устойчивый id книги по содержимому (SHA-256).
+
+    Не зависит от пути: один файл, переименованный/перенесённый, даст
+    тот же id и те же заметки. На Android-порту десктопный путь не
+    имеет смысла — id содержимого там первичен, путь вторичен.
+    """
+    return hashlib.sha256(data).hexdigest()
+
+
+def book_id_for_path(path: str | Path) -> str:
+    """``book_id_for_bytes`` по файлу; пустой при ошибке чтения/отсутствии."""
+    try:
+        return book_id_for_bytes(Path(path).read_bytes())
+    except OSError:
+        return ""
 
 
 def decode_book_bytes(data: bytes) -> str:
