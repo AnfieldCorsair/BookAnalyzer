@@ -1,15 +1,24 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
-"""Окно настроек: разделитель глав, тема, шрифт читалки."""
+"""Окно настроек: разделитель глав, тема, шрифт читалки.
+
+Список шрифтов — живые семейства из ``QFontDatabase`` (системные +
+встроенные Literata/PT Serif + импортированные пользователем); кнопка
+«Импорт…» копирует .ttf/.otf/.ttc в папку ``fonts/`` рядом с конфигом.
+"""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSpinBox,
@@ -18,9 +27,17 @@ from PySide6.QtWidgets import (
 )
 
 from book_analyzer.config import ConfigManager
-from book_analyzer.ui.theme import get_stylesheet
+from book_analyzer.ui.fonts import (
+    ensure_fonts_registered,
+    font_families,
+    import_font_file,
+)
+from book_analyzer.ui.theme import THEMES, get_stylesheet
 
+# Запасной список, если QFontDatabase не вернул ни одного семейства.
 FONTS = [
+    "Literata",
+    "PT Serif",
     "Georgia",
     "Arial",
     "Times New Roman",
@@ -29,7 +46,6 @@ FONTS = [
     "Consolas",
     "Segoe UI",
 ]
-THEMES = ["Dark", "Light", "Sepia"]
 
 
 class SettingsDialog(QDialog):
@@ -40,9 +56,10 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self._config = config
+        ensure_fonts_registered(config)
         self.setObjectName("settingsDialog")
         self.setWindowTitle("Настройки")
-        self.resize(380, 260)
+        self.resize(400, 320)
         # Диалог — отдельное top-level окно: QSS главного окна до него не доходит.
         self.setStyleSheet(get_stylesheet(str(config.get("current_theme") or "Dark")))
 
@@ -67,13 +84,27 @@ class SettingsDialog(QDialog):
             self.theme_radios[theme] = radio
         form.addRow("Тема оформления:", theme_row)
 
+        font_row = QWidget()
+        font_layout = QHBoxLayout(font_row)
+        font_layout.setContentsMargins(0, 0, 0, 0)
         self.font_combo = QComboBox()
         self.font_combo.setObjectName("fontCombo")
-        self.font_combo.addItems(FONTS)
-        index = self.font_combo.findText(str(config.get("font_family") or "Georgia"))
-        if index >= 0:
-            self.font_combo.setCurrentIndex(index)
-        form.addRow("Шрифт текста:", self.font_combo)
+        self.font_combo.addItems(font_families() or FONTS)
+        current_font = str(config.get("font_family") or "Literata")
+        index = self.font_combo.findText(current_font)
+        if index < 0:
+            # Семейство из конфига недоступно на этой машине (напр., Georgia
+            # на Linux): не теряем его молча при сохранении, а показываем первым.
+            self.font_combo.insertItem(0, current_font)
+            index = 0
+        self.font_combo.setCurrentIndex(index)
+        font_layout.addWidget(self.font_combo)
+        self.import_font_button = QPushButton("Импорт…")
+        self.import_font_button.setObjectName("importFontButton")
+        self.import_font_button.setToolTip("Импортировать .ttf/.otf/.ttc в папку шрифтов")
+        self.import_font_button.clicked.connect(self._import_font_clicked)
+        font_layout.addWidget(self.import_font_button)
+        form.addRow("Шрифт текста:", font_row)
 
         self.font_size_spin = QSpinBox()
         self.font_size_spin.setObjectName("fontSizeSpin")
@@ -83,6 +114,16 @@ class SettingsDialog(QDialog):
         except (TypeError, ValueError):
             self.font_size_spin.setValue(14)
         form.addRow("Размер шрифта:", self.font_size_spin)
+
+        self.line_spacing_spin = QSpinBox()
+        self.line_spacing_spin.setObjectName("lineSpacingSpin")
+        self.line_spacing_spin.setRange(90, 180)
+        self.line_spacing_spin.setSuffix(" %")
+        try:
+            self.line_spacing_spin.setValue(int(config.get("line_spacing") or 120))
+        except (TypeError, ValueError):
+            self.line_spacing_spin.setValue(120)
+        form.addRow("Интервал строк:", self.line_spacing_spin)
 
         self.save_button = QPushButton("Сохранить и применить")
         self.save_button.setObjectName("saveSettingsButton")
@@ -94,6 +135,30 @@ class SettingsDialog(QDialog):
             if radio.isChecked():
                 return theme
         return "Dark"
+
+    def add_custom_font_file(self, source: str | Path) -> list[str]:
+        """Импортировать файл шрифта и отразить семейства в комбобоксе."""
+        families = import_font_file(source, self._config.fonts_dir)
+        for family in families:
+            if self.font_combo.findText(family) < 0:
+                self.font_combo.addItem(family)
+        if families:
+            self.font_combo.setCurrentText(families[0])
+        return families
+
+    def _import_font_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Импортировать шрифт",
+            "",
+            "Font Files (*.ttf *.otf *.ttc);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            self.add_custom_font_file(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Шрифт", str(exc))
 
     def save_and_apply(self) -> None:
         """Сохранить все поля в конфиг одним обновлением файла.
@@ -110,6 +175,7 @@ class SettingsDialog(QDialog):
                 "current_theme": self.selected_theme(),
                 "font_family": self.font_combo.currentText(),
                 "font_size": self.font_size_spin.value(),
+                "line_spacing": self.line_spacing_spin.value(),
             }
         )
         self.accept()

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
+from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.main_window import MainWindow
 
 
@@ -23,6 +24,8 @@ def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]
     app.setApplicationName("BookAnalyzer")
     app.setOrganizationName("AnfieldCorsair")
     config = ConfigManager()
+    # Встроенные + пользовательские шрифты — после создания QApplication.
+    ensure_fonts_registered(config)
     window = MainWindow(config)
     return app, window
 

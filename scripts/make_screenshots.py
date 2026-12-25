@@ -73,6 +73,10 @@ def main() -> int:
             reader.search_edit.setText("Химик")
             reader.search_in_chapter()
             grab(reader, "reader.png")
+            # Панель оформления «Aa» поверх обычной читалки.
+            reader.typography_button.setChecked(True)
+            grab(reader, "reader-typography.png")
+            reader.typography_button.setChecked(False)
             reader.close()
 
         analytics = window.open_analytics()

@@ -49,6 +49,7 @@ def test_settings_dialog_saves_to_config(qtbot, loaded_window, config, monkeypat
     dialog.keyword_edit.setText("chapter")
     dialog.theme_radios["Sepia"].setChecked(True)
     dialog.font_size_spin.setValue(21)
+    dialog.line_spacing_spin.setValue(150)
 
     # exec() диалога в offscreen не нужен: вызываем сохранение напрямую.
     monkeypatch.setattr(SettingsDialog, "accept", lambda self: None)
@@ -57,6 +58,8 @@ def test_settings_dialog_saves_to_config(qtbot, loaded_window, config, monkeypat
     assert config.get("keyword") == "chapter"
     assert config.get("current_theme") == "Sepia"
     assert config.get("font_size") == 21
+    assert config.get("line_spacing") == 150
+    assert config.get("font_family") == dialog.font_combo.currentText()
 
 
 def test_settings_empty_keyword_keeps_previous(qtbot, loaded_window, config, monkeypatch):

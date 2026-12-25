@@ -21,8 +21,11 @@ from typing import Any
 DEFAULT_CONFIG: dict[str, Any] = {
     "keyword": "глава",
     "current_theme": "Dark",
-    "font_family": "Georgia",
+    # Встроенная гарнитура (assets/fonts, OFL): одинаковый вид на всех ОС.
+    "font_family": "Literata",
     "font_size": 14,
+    # Межстрочный интервал читалки, % от одинарного.
+    "line_spacing": 120,
     "bookmarks": {},
 }
 
@@ -111,6 +114,11 @@ class ConfigManager:
         # Глубокая копия дефолтов: вложенный dict bookmarks нельзя шарить.
         self.config: dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
         self.load_config()
+
+    @property
+    def fonts_dir(self) -> Path:
+        """Папка пользовательских шрифтов рядом с ``config.json``."""
+        return self.path.parent / "fonts"
 
     def load_config(self) -> None:
         if self.path.exists():

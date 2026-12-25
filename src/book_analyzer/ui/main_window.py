@@ -22,6 +22,7 @@ from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import basic_stats, format_int, format_reading_time, read_book
 from book_analyzer.ui.analytics_window import AnalyticsWindow
+from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
 from book_analyzer.ui.settings_dialog import SettingsDialog
 from book_analyzer.ui.theme import get_stylesheet
@@ -33,6 +34,8 @@ class MainWindow(QMainWindow):
     def __init__(self, config: ConfigManager) -> None:
         super().__init__()
         self._config = config
+        # На случай запуска минуя app.create_app (тесты, скриншоты).
+        ensure_fonts_registered(config)
         self._text = ""
         self._filepath: str | None = None
         self._reader_window: ReaderWindow | None = None
