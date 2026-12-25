@@ -80,6 +80,10 @@ from book_analyzer.ui.theme import THEMES, get_stylesheet
 
 logger = logging.getLogger(__name__)
 
+# Тело-заглушка неподгруженной главы в ленте: один короткий блок вместо
+# всего текста главы; при подгрузке заменяется настоящим содержимым.
+_CONTINUOUS_PLACEHOLDER = "· · ·"
+
 
 def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
     """Русская plural-форма: forms = (1, 2–4, 5+), напр. («совпадение», …)."""
@@ -245,6 +249,8 @@ class ReaderWindow(QWidget):
             "continuous" if str(config.get("reading_mode") or "") == "continuous" else "chapters"
         )
         self._continuous_built = False
+        # Главы, чьё тело уже вставлено в ленту вместо заглушки (волна #15).
+        self._loaded_chapters: set[int] = set()
         self._heading_blocks: list[int] = []
         self._focus_mode = False
         self._chapter_words = [len(c.content.split()) for c in self._chapters]
@@ -1174,6 +1180,12 @@ class ReaderWindow(QWidget):
             return
         if not self._is_continuous() and chapter_index != self._current_index:
             return
+        if (
+            self._is_continuous()
+            and self._continuous_built
+            and chapter_index not in self._loaded_chapters
+        ):
+            return  # в ленте ещё заглушка главы — красить нечего
         resolved = self._resolve_annotation(annotation)
         if resolved is None:
             return
@@ -1240,6 +1252,10 @@ class ReaderWindow(QWidget):
             self.load_chapter(
                 chapter_index, fraction if self._is_continuous() else 0.0
             )
+        if self._is_continuous() and self._continuous_built:
+            # Лента уже построена: глава заметки обязана быть с текстом,
+            # иначе курсор встанет в заглушку.
+            self._materialize_chapter(chapter_index)
         cursor = QTextCursor(self.text_area.document())
         cursor.setPosition(self._doc_position(chapter_index, start))
         cursor.setPosition(
@@ -1412,6 +1428,8 @@ class ReaderWindow(QWidget):
         if self._loading:
             return
         if self._is_continuous() and self._continuous_built:
+            # Ленивая лента: видимая область и её окрестность — с текстом.
+            self._materialize_around_viewport()
             index = self._chapter_at_middle()
             if index != self._current_index:
                 self._current_index = index
@@ -1446,32 +1464,172 @@ class ReaderWindow(QWidget):
             self._continuous_built = False
         self.load_chapter(index, fraction)
 
+    def _clear_document_char_formats(self) -> None:
+        """Снять все char-форматы документа сразу после ``setPlainText``.
+
+        ``QTextDocument.setPlainText`` переносит текущий char-формат
+        курсора на весь новый текст: после создания цветного выделения
+        вся следующая глава (и непрерывная лента) оказывалась залита
+        его фоном. Форматы аннотаций накладываются уже после очистки
+        (``_apply_annotation_formatting``), поэтому снимать нечего бояться.
+        """
+        cursor = QTextCursor(self.text_area.document())
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.setCharFormat(QTextCharFormat())
+
     def _build_continuous_document(self) -> None:
-        parts = [f"{c.title}\n\n{c.content}" for c in self._chapters]
+        """Лента из заголовков и заглушек тел; текст глав — по мере чтения.
+
+        Раньше документ собирался целиком из всех глав: на книге в
+        десятки мегабайт это секунды сборки и вся её память под текстом,
+        хотя читателю нужен только видимый кусок. Теперь каждая глава —
+        заголовок + одноблочная заглушка; настоящий текст вставляется
+        при подгрузке (``_materialize_chapter``), а офсеты сегментов и
+        номера блоков-заголовков сдвигаются инкрементными дельтами.
+        """
+        self._loaded_chapters = set()
+        parts = [
+            f"{c.title}\n\n{_CONTINUOUS_PLACEHOLDER}" for c in self._chapters
+        ]
         self._segment_offsets = []
         offset = 0
         for part in parts:
             self._segment_offsets.append(offset)
             offset += len(part) + 3  # разделитель "\n\n\n" между сегментами
         self.text_area.setPlainText("\n\n\n".join(parts))
+        self._clear_document_char_formats()
         self._apply_typography()
         self._continuous_built = True
         self._heading_blocks = self._find_heading_blocks()
+        # Начальная порция: окрестность текущей главы (плавный старт скролла)
+        # и главы с аннотациями этой книги — их форматы лягут сразу.
+        wanted = {
+            index
+            for index in (
+                self._current_index - 1,
+                self._current_index,
+                self._current_index + 1,
+            )
+            if 0 <= index < len(self._chapters)
+        }
+        for annotation in self.annotations_for_book():
+            chapter = self._effective_chapter_index(annotation)
+            if 0 <= chapter < len(self._chapters):
+                wanted.add(chapter)
+        for index in sorted(wanted):
+            self._materialize_chapter(index)
 
     def _find_heading_blocks(self) -> list[int]:
         """Номера блоков-заголовков глав в непрерывном документе (по порядку).
 
-        Опираемся на офсеты сегментов, а не на сканирование блоков по
-        тексту: строка тела главы, совпадающая с заголовком следующей
-        главы, иначе утянула бы границу сегмента на целый абзац раньше.
+        Один проход по блокам со сверкой позиций с офсетами сегментов:
+        строка тела главы, совпадающая с заголовком следующей главы,
+        границу сегмента не уводит (в отличие от поиска по тексту).
         """
-        document = self.text_area.document()
+        wanted = set(self._segment_offsets)
         found: list[int] = []
-        for offset in self._segment_offsets:
-            block = document.findBlock(offset)
-            if block.isValid():
+        block = self.text_area.document().begin()
+        while block.isValid():
+            if block.position() in wanted:
                 found.append(block.blockNumber())
+            block = block.next()
         return found
+
+    def _materialize_chapter(self, index: int) -> bool:
+        """Вставить настоящий текст главы в ленту вместо заглушки.
+
+        Офсеты сегментов и номера блоков-заголовков ниже главы
+        сдвигаются ровно на прирост символов/блоков. Возвращает
+        ``True``, если глава действительно была подгружена.
+        """
+        if (
+            not self._continuous_built
+            or index in self._loaded_chapters
+            or not (0 <= index < len(self._chapters))
+        ):
+            return False
+        document = self.text_area.document()
+        header = document.findBlock(self._segment_offsets[index])
+        if not header.isValid():
+            return False
+        # Структура сегмента: заголовок, пустая строка, тело (у заглушки — один блок).
+        placeholder = header.next()
+        if placeholder.isValid():
+            placeholder = placeholder.next()
+        if not placeholder.isValid():
+            return False
+        content = self._chapters[index].content
+        cursor = QTextCursor(placeholder)
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        cursor.movePosition(
+            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
+        )
+        cursor.insertText(content)
+        delta_chars = len(content) - len(_CONTINUOUS_PLACEHOLDER)
+        delta_blocks = content.count("\n")
+        for later in range(index + 1, len(self._segment_offsets)):
+            self._segment_offsets[later] += delta_chars
+        for later in range(index + 1, len(self._heading_blocks)):
+            self._heading_blocks[later] += delta_blocks
+        self._loaded_chapters.add(index)
+        # Межстрочный интервал новым блокам не выставляем: вставка
+        # наследует формат блока заглушки (ему интервал задан при сборке
+        # ленты и при каждой смене типографики), а диапазонный
+        # setBlockFormat стоил столько же времени, сколько сам insertText.
+        # Аннотации этой главы (созданные, напр., в режиме по главам до
+        # подгрузки) красим поверх свежего текста.
+        for annotation in self.annotations_for_book():
+            if self._effective_chapter_index(annotation) == index:
+                self._set_annotation_background(
+                    annotation,
+                    ANNOTATION_QCOLORS.get(
+                        annotation.color, ANNOTATION_QCOLORS["yellow"]
+                    ),
+                )
+        return True
+
+    def _materialize_around_viewport(self) -> None:
+        """Подгрузить главы видимой области и по одной соседней с каждой стороны."""
+        if not self._continuous_built or not self._chapters:
+            return
+        top_chapter = self._chapter_at_top()
+        middle_chapter = self._chapter_at_middle()
+        low = max(0, min(top_chapter, middle_chapter) - 1)
+        high = min(len(self._chapters) - 1, max(top_chapter, middle_chapter) + 1)
+        wanted = [
+            index
+            for index in range(low, high + 1)
+            if index not in self._loaded_chapters
+        ]
+        if not wanted:
+            return
+        top_block = self._top_block_number()
+        shifted_blocks = 0
+        self._loading = True
+        try:
+            for index in wanted:
+                if self._materialize_chapter(index) and index < top_chapter:
+                    shifted_blocks += self._chapters[index].content.count("\n")
+            if shifted_blocks:
+                # Рост над видимой областью сдвинул её: вернуть прежний
+                # верхний блок наверх экрана.
+                self._scroll_block_to_top(top_block + shifted_blocks)
+        finally:
+            self._loading = False
+
+    def _scroll_block_to_top(self, block_number: int) -> None:
+        """Поставить блок наверху видимой области (доля блоков → скроллбар)."""
+        _family, _size, spacing = self._read_typography()
+        line_height = max(
+            1.0, QFontMetrics(self.text_area.font()).height() * spacing / 100.0
+        )
+        visible_blocks = max(1, int(self.text_area.viewport().height() / line_height))
+        total_blocks = self.text_area.document().blockCount()
+        max_first = max(0, total_blocks - visible_blocks)
+        first_block = min(block_number, max_first)
+        bar = self.text_area.verticalScrollBar()
+        if bar.maximum() > 0 and max_first > 0:
+            bar.setValue(round(first_block / max_first * bar.maximum()))
 
     def _top_block_number(self) -> int:
         cursor = self.text_area.cursorForPosition(QPoint(0, 0))
@@ -1527,17 +1685,7 @@ class ReaderWindow(QWidget):
         self.text_area.setTextCursor(cursor)
         # ensureCursorVisible оставил бы заголовок у нижнего края; считаем
         # скролл по доле блоков вручную, чтобы целевой блок был наверху.
-        _family, _size, spacing = self._read_typography()
-        line_height = max(
-            1.0, QFontMetrics(self.text_area.font()).height() * spacing / 100.0
-        )
-        visible_blocks = max(1, int(self.text_area.viewport().height() / line_height))
-        total_blocks = self.text_area.document().blockCount()
-        max_first = max(0, total_blocks - visible_blocks)
-        first_block = min(target, max_first)
-        bar = self.text_area.verticalScrollBar()
-        if bar.maximum() > 0 and max_first > 0:
-            bar.setValue(round(first_block / max_first * bar.maximum()))
+        self._scroll_block_to_top(target)
         self.text_area.ensureCursorVisible()
 
     def _build_typography_panel(self) -> QWidget:
@@ -1773,10 +1921,12 @@ class ReaderWindow(QWidget):
             if self._is_continuous():
                 if not self._continuous_built:
                     self._build_continuous_document()
+                self._materialize_chapter(index)
                 self._scroll_to_chapter_continuous(index, fraction)
             else:
                 chapter = self._chapters[index]
                 self.text_area.setPlainText(f"{chapter.title}\n\n{chapter.content}")
+                self._clear_document_char_formats()
                 # Шрифт/интервал после текста: setPlainText сбрасывает
                 # форматирование блоков, включая межстрочный интервал.
                 self._apply_typography()

@@ -191,8 +191,10 @@ def main() -> int:
             reader.annotations_button.setChecked(True)
             grab(reader, "reader-annotations.png")
             reader.annotations_button.setChecked(False)
-            # Непрерывный режим: все главы одной лентой.
+            # Непрерывный режим: лента ленивая — прыжок в последнюю главу
+            # подгружает её текст, обратно возвращаемся для кадра.
             reader.continuous_mode_button.click()
+            reader.load_chapter(3)
             reader.load_chapter(1)
             grab(reader, "reader-continuous.png")
             reader.close()
