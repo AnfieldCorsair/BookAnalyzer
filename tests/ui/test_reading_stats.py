@@ -1,0 +1,109 @@
+"""Волна B: страница статистики чтения и запись сессии читалкой."""
+
+from datetime import date, datetime, time, timedelta, timezone
+
+from book_analyzer.core import ReadingSegment, ReadingSession
+
+TODAY = date.today()
+
+
+def _seg(day: date, start_min: int, dur_min: int, chapter: int, w_from: int, w_to: int):
+    start = datetime.combine(day, time(10, 0), tzinfo=timezone.utc) + timedelta(
+        minutes=start_min
+    )
+    return ReadingSegment(
+        chapter_index=chapter,
+        started_at=start.isoformat(),
+        ended_at=(start + timedelta(minutes=dur_min)).isoformat(),
+        word_from=w_from,
+        word_to=w_to,
+    )
+
+
+def _session(sid, book, title, segments, *, book_words=1000, chapters=3):
+    return ReadingSession(
+        id=sid,
+        book_id=book,
+        path=f"/books/{book}.txt",
+        title=title,
+        started_at=segments[0].started_at,
+        ended_at=segments[-1].ended_at,
+        book_words=book_words,
+        chapter_count=chapters,
+        segments=tuple(segments),
+    )
+
+
+def _seed_journal(main_window) -> None:
+    yesterday = TODAY - timedelta(days=1)
+    day_before = TODAY - timedelta(days=2)
+    finished = _seg(TODAY, 0, 25, 2, 700, 990)
+    today_more = _seg(TODAY, 30, 15, 2, 990, 1000)
+    main_window._reading_store.append_session(
+        _session("s-today", "bookA", "Альфа", [finished, today_more])
+    )
+    main_window._reading_store.append_session(
+        _session("s-yesterday", "bookA", "Альфа", [_seg(yesterday, 0, 30, 1, 300, 600)])
+    )
+    main_window._reading_store.append_session(
+        _session("s-before", "bookB", "Бета", [_seg(day_before, 0, 30, 0, 0, 200)])
+    )
+
+
+def test_reading_stats_page_summary_books_and_goal(main_window):
+    _seed_journal(main_window)
+    window = main_window.open_reading_stats()
+    qtbot_add = window  # виджет уже в стеке главного окна фикстуры
+    assert qtbot_add is window
+
+    summary = window.summary_label.text()
+    assert "Сегодня: 40 мин" in summary
+    assert "серия: 3 дня" in summary  # сегодня/вчера/позавчера по 25+ мин при цели 20
+    assert "книг закончено: 1 из 2" in summary
+
+    assert window.books_table.rowCount() == 2
+    assert window.books_table.item(0, 0).text() == "Альфа"
+    assert window.books_table.item(0, 4).text() == "закончена"
+    assert window.recent_list.count() == 3
+
+    # Цель 45 мин: сегодня и вчера её не дотягивают — серия обнуляется, цель в конфиг.
+    window.goal_spin.setValue(45)
+    assert main_window._config.get("reading_goal_minutes") == 45
+    assert "серия: 0 дней" in window.summary_label.text()
+
+
+def test_reading_stats_empty_journal(main_window):
+    window = main_window.open_reading_stats()
+    assert "Журнал пуст" in window.summary_label.text()
+    assert window.books_table.rowCount() == 0
+
+
+BOOK_TEXT = (
+    "Глава 1\n" + "первое слово второе слово " * 30 + "\n"
+    # Длинная глава: иначе текст помещается на экране и доли прокрутки нет.
+    "Глава 2\n" + "альфа бета гамма дельта эпсилон дзета " * 200 + "\n"
+)
+
+
+def test_reader_records_session_on_hide(main_window, tmp_path):
+    book = tmp_path / "demo.txt"
+    book.write_text(BOOK_TEXT, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    reader = main_window.open_reader()
+    assert reader is not None
+
+    main_window.show()
+    reader.show()
+    reader.load_chapter(1, 0.5)
+    bar = reader.text_area.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    reader.hide()
+
+    sessions = main_window._reading_store.list_sessions()
+    assert len(sessions) == 1
+    session = sessions[0]
+    assert session.book_id
+    assert session.chapter_count == 2
+    last_segment = session.segments[-1]
+    assert last_segment.chapter_index == 1
+    assert last_segment.words_read > 0
