@@ -92,3 +92,24 @@ def test_reader_uses_configured_font_size(config, loaded_window):
     reader = loaded_window.open_reader()
     assert reader.text_area.font().pointSize() == 22
     assert SAMPLE_TEXT  # текст фикстуры непуст — sanity
+
+
+def test_toc_groups_micro_chapters(qtbot, main_window):
+    # 251 глава: оглавление сворачивается в группы (≤50 строк), навигация
+    # по строкам и синхронизация текущей строки работают через группы.
+    text = "".join(f"Глава {i}\nТекст главы {i}.\n" for i in range(1, 252))
+    main_window.load_text(text, "books/many.txt")
+    reader = open_sample_reader(main_window)
+    qtbot.addWidget(reader)
+
+    assert len(reader.chapters) == 251
+    assert reader.chapter_list.count() <= 50
+    assert reader.chapter_list.count() < len(reader.chapters)
+
+    reader.load_chapter(120)
+    row = reader.chapter_list.currentRow()
+    first, last = reader._toc_groups[row]
+    assert first <= 120 <= last
+
+    reader.chapter_list.setCurrentRow(0)
+    assert reader.current_chapter_index == 0

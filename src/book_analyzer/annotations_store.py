@@ -25,10 +25,16 @@ from typing import Any, ClassVar
 from book_analyzer.core.annotations import (
     Annotation,
     find_duplicate,
+    now_iso,
     sort_annotations,
 )
 
 STORE_VERSION = 1
+
+# Журнал отмен: стек операций с обратными данными в отдельном файле рядом
+# с заметками — многоуровневая отмена переживает перезапуск приложения.
+UNDO_JOURNAL_VERSION = 1
+MAX_UNDO_ENTRIES = 200
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +67,20 @@ class AnnotationStore:
     пользователю). Файл пишется через временный + ``replace``.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self, path: str | Path, journal_path: str | Path | None = None
+    ) -> None:
         self.path = Path(path)
+        # Путь журнала отмен задаёт вызывающий (рядом с annotations.json);
+        # без него отмена работает только в памяти этой сессии.
+        self.journal_path = Path(journal_path) if journal_path is not None else None
         self._annotations: list[Annotation] = []
         self.last_save_error: str | None = None
         self._needs_backup = False
+        self._undo_stack: list[dict[str, Any]] = []
+        self._redo_stack: list[dict[str, Any]] = []
         self.load()
+        self._load_journal()
 
     # --- загрузка -----------------------------------------------------------
 
@@ -204,6 +218,128 @@ class AnnotationStore:
                 tmp_path.unlink(missing_ok=True)
             return False
 
+    # --- журнал отмен ---------------------------------------------------------
+
+    def _load_journal(self) -> None:
+        """Загрузить стек отмен; битый журнал — просто пустой стек (не критично)."""
+        self._undo_stack = []
+        if self.journal_path is None or not self.journal_path.exists():
+            return
+        try:
+            with self.journal_path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:  # noqa: BLE001 -- журнал вспомогательный, не роняем стор
+            logger.warning("Журнал отмен %s бит — начинаем с пустого стека", self.journal_path)
+            return
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+            logger.warning("Журнал отмен %s без списка entries — пустой стек", self.journal_path)
+            return
+        version = data.get("version")
+        if isinstance(version, bool) or not isinstance(version, int) or version > UNDO_JOURNAL_VERSION:
+            logger.warning("Журнал отмен %s неподдерживаемой версии %r — пустой стек", self.journal_path, version)
+            return
+        for entry in data["entries"]:
+            if self._entry_annotation(entry, "annotation") is not None and entry.get("op") in {"add", "delete", "update"}:
+                self._undo_stack.append(entry)
+        if len(self._undo_stack) > MAX_UNDO_ENTRIES:
+            self._undo_stack = self._undo_stack[-MAX_UNDO_ENTRIES:]
+
+    def _save_journal(self) -> None:
+        """Стек отмен — на диск (временный файл + replace); ошибки только в лог."""
+        if self.journal_path is None:
+            return
+        tmp_path = self.journal_path.with_name(self.journal_path.name + ".tmp")
+        try:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"version": UNDO_JOURNAL_VERSION, "entries": self._undo_stack}
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+            tmp_path.replace(self.journal_path)
+        except OSError as exc:
+            logger.warning("Не удалось сохранить журнал отмен в %s: %s", self.journal_path, exc)
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _entry_annotation(entry: Any, key: str) -> Annotation | None:
+        if not isinstance(entry, dict) or not isinstance(entry.get(key), dict):
+            return None
+        try:
+            return Annotation.from_dict(entry[key])
+        except (TypeError, ValueError):
+            return None
+
+    def _record_undo(
+        self, op: str, annotation: Annotation, previous: Annotation | None = None
+    ) -> None:
+        """Зафиксировать операцию в стеке отмен; новая операция сбрасывает redo."""
+        self._redo_stack.clear()
+        self._undo_stack.append(
+            {
+                "op": op,
+                "annotation": annotation.to_dict(),
+                "previous": previous.to_dict() if previous is not None else None,
+                "ts": now_iso(),
+            }
+        )
+        if len(self._undo_stack) > MAX_UNDO_ENTRIES:
+            del self._undo_stack[: len(self._undo_stack) - MAX_UNDO_ENTRIES]
+        self._save_journal()
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    def _apply_journal_entry(self, entry: dict[str, Any], *, forward: bool) -> Annotation | None:
+        """Применить запись журнала вперёд (redo) или наоборот (undo)."""
+        op = entry.get("op")
+        if op == "update":
+            target = self._entry_annotation(entry, "annotation" if forward else "previous")
+            if target is None:
+                return None
+            for index, existing in enumerate(self._annotations):
+                if existing.id == target.id:
+                    self._annotations[index] = target
+                    break
+            return target
+        annotation = self._entry_annotation(entry, "annotation")
+        if annotation is None:
+            return None
+        # add вперёд = вставить, назад = убрать; delete — наоборот.
+        should_insert = (op == "add" and forward) or (op == "delete" and not forward)
+        if should_insert:
+            if self.get(annotation.id) is None:
+                self._annotations.append(annotation)
+        else:
+            self._annotations = [a for a in self._annotations if a.id != annotation.id]
+        return annotation
+
+    def undo(self) -> Annotation | None:
+        """Отменить последнюю операцию; вернуть затронутую аннотацию или None."""
+        if not self._undo_stack:
+            return None
+        entry = self._undo_stack.pop()
+        affected = self._apply_journal_entry(entry, forward=False)
+        self._redo_stack.append(entry)
+        self.save()
+        self._save_journal()
+        return affected
+
+    def redo(self) -> Annotation | None:
+        """Повторить отменённую операцию; вернуть затронутую аннотацию или None."""
+        if not self._redo_stack:
+            return None
+        entry = self._redo_stack.pop()
+        affected = self._apply_journal_entry(entry, forward=True)
+        self._undo_stack.append(entry)
+        self.save()
+        self._save_journal()
+        return affected
+
     # --- доступ -------------------------------------------------------------
 
     def all(self) -> list[Annotation]:
@@ -265,6 +401,7 @@ class AnnotationStore:
         if existing is not None:
             return existing
         self._annotations.append(annotation)
+        self._record_undo("add", annotation)
         self.save()
         return annotation
 
@@ -292,23 +429,34 @@ class AnnotationStore:
             self._annotations.append(annotation)
             added += 1
         if added:
+            # Массовый импорт в журнал отмен не пишется (это не действие
+            # в панели заметок) — но redo-стек он инвалидирует.
+            self._redo_stack.clear()
             self.save()
         return added
 
     def update(self, annotation: Annotation) -> bool:
         for index, existing in enumerate(self._annotations):
             if existing.id == annotation.id:
+                # Снимок прежнего состояния — копия: вызывающий мог
+                # мутировать объект до вызова (touch в читалке правим
+                # на копии, но страхуемся здесь).
+                previous = Annotation.from_dict(existing.to_dict())
                 self._annotations[index] = annotation
+                self._record_undo("update", annotation, previous)
                 self.save()
                 return True
         return False
 
     def remove(self, annotation_id: str) -> bool:
+        removed = self.get(annotation_id)
         before = len(self._annotations)
         self._annotations = [
             a for a in self._annotations if a.id != annotation_id
         ]
         if len(self._annotations) != before:
+            if removed is not None:
+                self._record_undo("delete", removed)
             self.save()
             return True
         return False

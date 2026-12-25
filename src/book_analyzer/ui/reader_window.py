@@ -63,6 +63,7 @@ from book_analyzer.core import (
     ReadingSegment,
     ReadingSession,
     book_id_for_path,
+    chapter_groups,
     chapter_spans,
     chapters_containing,
     create_anchor,
@@ -231,10 +232,9 @@ class ReaderWindow(QWidget):
             )
         )
         # Устойчивые идентификаторы: книга — хэш содержимого, главы —
-        # chapter_id источника (EPUB spine href; у .txt пустые строки).
+        # chapter_id источника (EPUB spine href; у .txt — txt:<заголовок>#<номер>).
         self._book_id = book_id_for_path(filepath) if filepath else ""
         self._chapter_ids: list[str] = [c.chapter_id for c in self._chapters]
-        self._last_deleted: Annotation | None = None
         self._current_index = 0
         self._loading = False
         self._typography_syncing = False
@@ -271,7 +271,9 @@ class ReaderWindow(QWidget):
         self._autoscroll_timer = QTimer(self)
         self._autoscroll_timer.setInterval(50)
         self._autoscroll_timer.timeout.connect(self._on_autoscroll_tick)
-        self._annotations = AnnotationStore(config.annotations_path)
+        self._annotations = AnnotationStore(
+            config.annotations_path, config.undo_journal_path
+        )
         # Кэш разрешённых позиций цитат: id -> ((глава, цитата, prefix, suffix), (start, end)|None).
         # Отпечаток в ключе сам инвалидирует запись при изменении аннотации.
         self._anchor_cache: dict[
@@ -283,9 +285,25 @@ class ReaderWindow(QWidget):
         self._build_ui()
         self._build_shortcuts()
 
-        for chapter in self._chapters:
-            self.chapter_list.addItem(chapter.title)
+        # Оглавление: сотни микроглав сворачиваются в группы (как таблицы
+        # в аналитике), иначе список из тысячи строк нечитаем. Сами главы
+        # не склеиваются — строка группы открывает её первую главу.
+        self._toc_groups = chapter_groups(len(self._chapters))
+        self._toc_row_for_chapter: list[int] = []
+        for row, (first, last) in enumerate(self._toc_groups):
+            title = self._chapters[first].title
+            if last > first:
+                title += f" (+{last - first})"
+            self.chapter_list.addItem(title)
+            self._toc_row_for_chapter.extend([row] * (last - first + 1))
         self.load_chapter(start_chapter, start_yview)
+
+    def _toc_row(self, chapter_index: int) -> int:
+        """Строка оглавления для главы (при группировке — строка её группы)."""
+        rows = getattr(self, "_toc_row_for_chapter", None)
+        if rows is not None and 0 <= chapter_index < len(rows):
+            return rows[chapter_index]
+        return chapter_index
 
     # --- UI -----------------------------------------------------------------
 
@@ -482,6 +500,25 @@ class ReaderWindow(QWidget):
         escape.activated.connect(lambda: self._set_focus_mode(False))
         f11 = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
         f11.activated.connect(self._toggle_focus_mode)
+        undo = QShortcut(QKeySequence.StandardKey.Undo, self)
+        undo.activated.connect(self._undo_shortcut_activated)
+        redo = QShortcut(QKeySequence.StandardKey.Redo, self)
+        redo.activated.connect(self._redo_shortcut_activated)
+
+    def _undo_redo_shortcut_allowed(self) -> bool:
+        """Ctrl+Z в поле ввода — его собственная отмена текста, не заметок."""
+        focus = self.focusWidget()
+        if isinstance(focus, QLineEdit):
+            return False
+        return not (isinstance(focus, QTextEdit) and not focus.isReadOnly())
+
+    def _undo_shortcut_activated(self) -> None:
+        if self._undo_redo_shortcut_allowed():
+            self.undo_last_annotation_action()
+
+    def _redo_shortcut_activated(self) -> None:
+        if self._undo_redo_shortcut_allowed():
+            self.redo_last_annotation_action()
 
     def _set_toc_visible(self, visible: bool) -> None:
         self.toc_pane.setVisible(visible)
@@ -829,7 +866,30 @@ class ReaderWindow(QWidget):
         )
         buttons.addWidget(self.export_annotations_button)
         layout.addLayout(buttons)
+        undo_row = QHBoxLayout()
+        self.undo_annotation_button = QPushButton("Отменить")
+        self.undo_annotation_button.setObjectName("undoAnnotationButton")
+        self.undo_annotation_button.setToolTip(
+            "Отменить последнее действие с заметками (Ctrl+Z)"
+        )
+        self.undo_annotation_button.clicked.connect(self.undo_last_annotation_action)
+        undo_row.addWidget(self.undo_annotation_button)
+        self.redo_annotation_button = QPushButton("Повторить")
+        self.redo_annotation_button.setObjectName("redoAnnotationButton")
+        self.redo_annotation_button.setToolTip(
+            "Повторить отменённое действие (Ctrl+Y)"
+        )
+        self.redo_annotation_button.clicked.connect(self.redo_last_annotation_action)
+        undo_row.addWidget(self.redo_annotation_button)
+        layout.addLayout(undo_row)
         return pane
+
+    def _sync_undo_buttons(self) -> None:
+        """Доступность кнопок отмены — по стекам журнала стора."""
+        if not hasattr(self, "undo_annotation_button"):
+            return
+        self.undo_annotation_button.setEnabled(self._annotations.can_undo)
+        self.redo_annotation_button.setEnabled(self._annotations.can_redo)
 
     def annotations_for_book(self) -> list[Annotation]:
         return self._annotations.list_for_book(
@@ -873,6 +933,7 @@ class ReaderWindow(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, annotation.id)
             item.setToolTip(annotation.note or annotation.quote)
             self.annotations_list.addItem(item)
+        self._sync_undo_buttons()
 
     def _header_len(self, chapter_index: int) -> int:
         """Длина служебного заголовка «{title}\\n\\n» перед телом главы в документе."""
@@ -929,7 +990,8 @@ class ReaderWindow(QWidget):
         if duplicate is not None:
             if note and not duplicate.note.strip():
                 self.update_annotation(duplicate.id, note=note)
-            return duplicate
+            # update_annotation правит копию — вернуть актуальный объект стора.
+            return self._annotations.get(duplicate.id) or duplicate
         anchor = create_anchor(content, quote, near=max(0, content_offset))
         if anchor is None:
             return None
@@ -977,8 +1039,11 @@ class ReaderWindow(QWidget):
             and color != annotation.color
         ):
             self._set_annotation_background(annotation, None)
-        annotation.touch(note=note, color=color)
-        updated = self._annotations.update(annotation)
+        # Правим копию: стору нужен нетронутый прежний объект для
+        # снимка в журнал отмен (undo вернёт именно его).
+        edited = Annotation.from_dict(annotation.to_dict())
+        edited.touch(note=note, color=color)
+        updated = self._annotations.update(edited)
         self._warn_if_annotations_not_saved()
         self._refresh_annotations_list()
         self._apply_annotation_formatting()
@@ -993,7 +1058,7 @@ class ReaderWindow(QWidget):
         return True
 
     def _delete_annotation_with_confirmation(self, annotation: Annotation) -> bool:
-        """Удаление из UI — с подтверждением и предложением отмены."""
+        """Удаление из UI — с подтверждением; отменить можно кнопкой или Ctrl+Z."""
         snippet = annotation.quote.replace("\n", " ").strip()[:70]
         answer = QMessageBox.question(
             self,
@@ -1004,32 +1069,26 @@ class ReaderWindow(QWidget):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return False
-        self._last_deleted = annotation
-        if not self.remove_annotation(annotation.id):
-            self._last_deleted = None
+        return self.remove_annotation(annotation.id)
+
+    def undo_last_annotation_action(self) -> bool:
+        """Отменить последнее действие с заметками (журнал стора, многоуровневое)."""
+        affected = self._annotations.undo()
+        if affected is None:
             return False
-        undo = QMessageBox.question(
-            self,
-            "Выделение удалено",
-            "Отменить удаление?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if undo == QMessageBox.StandardButton.Yes:
-            self._restore_last_deleted()
-            return False
-        self._last_deleted = None
+        self._warn_if_annotations_not_saved()
+        self._anchor_cache.pop(affected.id, None)
+        self._refresh_annotations_list()
+        self._reload_preserving_position()
         return True
 
-    def _restore_last_deleted(self) -> bool:
-        """Undo последнего удаления в этой сессии читалки."""
-        annotation = self._last_deleted
-        if annotation is None:
+    def redo_last_annotation_action(self) -> bool:
+        """Повторить отменённое действие с заметками."""
+        affected = self._annotations.redo()
+        if affected is None:
             return False
-        self._last_deleted = None
-        self._annotations.add(annotation)
         self._warn_if_annotations_not_saved()
-        self._anchor_cache.pop(annotation.id, None)
+        self._anchor_cache.pop(affected.id, None)
         self._refresh_annotations_list()
         self._reload_preserving_position()
         return True
@@ -1194,8 +1253,9 @@ class ReaderWindow(QWidget):
             # переход по заметке означает именно её главу.
             self._current_index = chapter_index
             self._loading = True
-            if self.chapter_list.currentRow() != chapter_index:
-                self.chapter_list.setCurrentRow(chapter_index)
+            row = self._toc_row(chapter_index)
+            if self.chapter_list.currentRow() != row:
+                self.chapter_list.setCurrentRow(row)
             self._loading = False
             self._sync_chapter_header(chapter_index)
         return True
@@ -1356,8 +1416,9 @@ class ReaderWindow(QWidget):
             if index != self._current_index:
                 self._current_index = index
                 self._loading = True
-                if self.chapter_list.currentRow() != index:
-                    self.chapter_list.setCurrentRow(index)
+                row = self._toc_row(index)
+                if self.chapter_list.currentRow() != row:
+                    self.chapter_list.setCurrentRow(row)
                 self._loading = False
                 self._sync_chapter_header(index)
         self._update_progress()
@@ -1705,8 +1766,9 @@ class ReaderWindow(QWidget):
         self._loading = True
         try:
             self._current_index = index
-            if self.chapter_list.currentRow() != index:
-                self.chapter_list.setCurrentRow(index)
+            row = self._toc_row(index)
+            if self.chapter_list.currentRow() != row:
+                self.chapter_list.setCurrentRow(row)
 
             if self._is_continuous():
                 if not self._continuous_built:
@@ -1741,7 +1803,13 @@ class ReaderWindow(QWidget):
     def _on_toc_changed(self, row: int) -> None:
         if self._loading or row < 0:
             return
-        self.load_chapter(row)
+        # Строка группы открывает её первую главу (группы — только при
+        # сотнях микроглав; обычно группа = одна глава).
+        groups = getattr(self, "_toc_groups", None)
+        if groups is not None and row < len(groups):
+            self.load_chapter(groups[row][0])
+        else:
+            self.load_chapter(row)
         # Выдвижное оглавление: выбрали главу — панель уезжает обратно.
         self.toc_toggle_button.setChecked(False)
 

@@ -30,6 +30,7 @@ from book_analyzer.core import (
     count_mentions,
     dialogue_balance,
     find_repetitions,
+    group_micro_chapters,
     longest_sentences,
     parse_names,
     proofread,
@@ -41,29 +42,6 @@ from book_analyzer.core import (
 from book_analyzer.ui.theme import resolve_theme
 
 TAB_NAMES = ["Общее", "Слова", "Предложения", "Повторы", "Герои", "Корректор"]
-
-# EPUB с «файлом на абзац» даёт сотни микроб-глав: таблицы по главам
-# от этого не читаются. Сверх порога соседние главы склеиваются в группы
-# примерно по MAX_GROUPED_CHAPTERS групп (только для аналитики; читалка
-# показывает главы как есть, с устойчивыми chapter_id).
-MAX_UNGROUPED_CHAPTERS = 200
-MAX_GROUPED_CHAPTERS = 50
-
-
-def _group_micro_chapters(chapters: list[Chapter]) -> list[Chapter]:
-    if len(chapters) <= MAX_UNGROUPED_CHAPTERS:
-        return list(chapters)
-    group_size = -(-len(chapters) // MAX_GROUPED_CHAPTERS)  # ceil
-    grouped: list[Chapter] = []
-    for start in range(0, len(chapters), group_size):
-        parts = chapters[start : start + group_size]
-        if len(parts) == 1:
-            grouped.append(parts[0])
-            continue
-        title = f"Главы {start + 1}–{start + len(parts)}"
-        content = "\n\n".join(part.content for part in parts)
-        grouped.append(Chapter(title, content))
-    return grouped
 
 
 class BalanceBar(QWidget):
@@ -148,7 +126,7 @@ class AnalyticsWindow(QWidget):
         # EPUB приносит главы готовыми (по spine) — как в читалке;
         # .txt по-прежнему режется по keyword из текста.
         raw_chapters = list(chapters) if chapters else split_chapters(text, keyword)
-        self._chapters: list[Chapter] = _group_micro_chapters(raw_chapters)
+        self._chapters: list[Chapter] = group_micro_chapters(raw_chapters)
         self._loaded_tabs: set[int] = set()
 
         self.setObjectName("analyticsWindow")

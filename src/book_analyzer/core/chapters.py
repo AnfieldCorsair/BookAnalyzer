@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from .models import Chapter
 
@@ -101,7 +102,81 @@ def split_chapters(
     if seen_heading or has_content():
         chapters.append(Chapter(current_title, "\n".join(current_content)))
 
-    return chapters if chapters else [Chapter(empty_title, text)]
+    result = chapters if chapters else [Chapter(empty_title, text)]
+    return _with_txt_ids(result)
+
+
+def _normalize_heading(title: str) -> str:
+    """Канонический заголовок для устойчивого id txt-главы."""
+    return " ".join(title.casefold().split()).strip(" .:-—–")
+
+
+def _with_txt_ids(chapters: list[Chapter]) -> list[Chapter]:
+    """Проставить txt-главам ``chapter_id``: нормализованный заголовок + порядковый номер.
+
+    Идентификатор не зависит от ключевого слова разбиения и позиции
+    главы в списке: смена keyword, сохраняющая те же заголовки,
+    оставляет id прежними (в отличие от голого индекса), а одинаковые
+    заголовки («Глава 1» дважды) различаются номером. Заметки и
+    закладки на таких id переживают переразбиение книги.
+    """
+    seen: dict[str, int] = {}
+    result: list[Chapter] = []
+    for chapter in chapters:
+        base = _normalize_heading(chapter.title) or "chapter"
+        ordinal = seen.get(base, 0)
+        seen[base] = ordinal + 1
+        result.append(replace(chapter, chapter_id=f"txt:{base}#{ordinal}"))
+    return result
+
+
+# EPUB с «файлом на абзац» даёт сотни микроглав: оглавление читалки и
+# таблицы аналитики от этого не читаются. Сверх порога соседние главы
+# показываются группами примерно по MAX_GROUPED_CHAPTERS групп; сами
+# главы при этом не склеиваются (группировка — только представление).
+MAX_UNGROUPED_CHAPTERS = 200
+MAX_GROUPED_CHAPTERS = 50
+
+
+def chapter_groups(
+    count: int,
+    *,
+    max_ungrouped: int = MAX_UNGROUPED_CHAPTERS,
+    max_groups: int = MAX_GROUPED_CHAPTERS,
+) -> list[tuple[int, int]]:
+    """Диапазоны индексов глав ``[(первая, последняя), ...]`` для компактного списка.
+
+    До ``max_ungrouped`` глав каждая — своя группа; выше главы идут
+    равными отрезками, чтобы групп оказалось не больше ``max_groups``.
+    """
+    if count <= max_ungrouped:
+        return [(index, index) for index in range(count)]
+    group_size = -(-count // max_groups)  # ceil
+    return [
+        (start, min(start + group_size, count) - 1)
+        for start in range(0, count, group_size)
+    ]
+
+
+def group_micro_chapters(chapters: list[Chapter]) -> list[Chapter]:
+    """Склеить микроглавы в группы «Главы N–M» (представление для аналитики).
+
+    Читалка группировки не использует для текста (главы остаются как
+    есть, с устойчивыми chapter_id) — ей хватает ``chapter_groups``
+    для оглавления; здесь группы — настоящие склеенные главы таблиц.
+    """
+    groups = chapter_groups(len(chapters))
+    if all(first == last for first, last in groups):
+        return list(chapters)
+    grouped: list[Chapter] = []
+    for first, last in groups:
+        if first == last:
+            grouped.append(chapters[first])
+            continue
+        title = f"Главы {first + 1}–{last + 1}"
+        content = "\n\n".join(chapters[i].content for i in range(first, last + 1))
+        grouped.append(Chapter(title, content))
+    return grouped
 
 
 def find_occurrences(text: str, query: str) -> list[tuple[int, int]]:

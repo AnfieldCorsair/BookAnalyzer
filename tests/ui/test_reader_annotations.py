@@ -187,16 +187,14 @@ def test_delete_from_pane_asks_confirmation(qtbot, loaded_window, monkeypatch):
     reader.delete_annotation_button.click()
     assert len(reader.annotations_for_book()) == 1  # «Нет» — ничего не стёрто
 
-    answers = iter(
-        [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]  # undo — нет
-    )
     monkeypatch.setattr(
         QMessageBox,
         "question",
-        staticmethod(lambda *a, **k: next(answers)),
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
     )
     reader.delete_annotation_button.click()
     assert reader.annotations_for_book() == []
+    assert reader.undo_annotation_button.isEnabled()  # удаление отменяемо
 
 
 def test_context_menu_russian_colors_and_confirmed_delete(
@@ -362,7 +360,7 @@ def test_export_to_unwritable_path_warns(
     assert "Химик" in ok_path.read_text(encoding="utf-8")
 
 
-def test_delete_undo_restores_annotation(qtbot, loaded_window, monkeypatch):
+def test_delete_undo_redo_round_trip(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -371,17 +369,26 @@ def test_delete_undo_restores_annotation(qtbot, loaded_window, monkeypatch):
     reader.annotations_button.click()
     reader.annotations_list.setCurrentRow(0)
 
-    answers = iter(
-        [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Yes]  # удалить, undo
-    )
+    # Один вопрос-подтверждение на удаление; отмена — кнопкой/шорткатом.
     monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *a, **k: next(answers))
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
     )
     reader.delete_annotation_button.click()
+    assert reader.annotations_for_book() == []
+    assert reader.undo_annotation_button.isEnabled()
+
+    reader.undo_annotation_button.click()
     restored = reader.annotations_for_book()
     assert [a.id for a in restored] == [annotation.id]
     assert restored[0].note == "верни меня"
-    assert reader._last_deleted is None
+    assert reader.redo_annotation_button.isEnabled()
+
+    reader.redo_annotation_button.click()
+    assert reader.annotations_for_book() == []
+    reader.undo_annotation_button.click()
+    assert [a.id for a in reader.annotations_for_book()] == [annotation.id]
 
 
 def test_save_failure_warns_user(qtbot, loaded_window, monkeypatch):

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from book_analyzer import __version__
 from book_analyzer.annotations_store import AnnotationStore
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    ANALYSIS_ALGORITHM_VERSION,
     BackupData,
     BackupError,
     BackupExportSummary,
@@ -73,6 +75,9 @@ logger = logging.getLogger(__name__)
 
 # Цвета «корешков»-заглушек для книг без обложки (палитра тёмная, текст белый).
 _PLACEHOLDER_COLORS = ("#5b7553", "#7a5c48", "#4f6d7a", "#6d5a7a", "#7a6a3f", "#54687f")
+
+# Сколько окон аналитики держим в кэше (LRU): пересчёт вкладок дороже памяти.
+MAX_CACHED_ANALYTICS = 3
 from book_analyzer.ui.analytics_window import AnalyticsWindow
 from book_analyzer.ui.folder_search_window import FolderSearchWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
@@ -105,7 +110,7 @@ class MainWindow(QMainWindow):
         self._cover_pixmaps: dict[str, QPixmap | None] = {}
         # Кэш закрытой аналитики для той же книги: вкладки уже посчитаны,
         # пересчитывать с нуля при каждом открытии не нужно.
-        self._analytics_cache: tuple[tuple, AnalyticsWindow] | None = None
+        self._analytics_cache: OrderedDict[tuple, AnalyticsWindow] = OrderedDict()
 
         self.setObjectName("mainWindow")
         self.setWindowTitle(f"Анализатор текста — BookAnalyzer {__version__}")
@@ -1070,22 +1075,31 @@ class MainWindow(QMainWindow):
 
     def _dispose_analytics(self) -> None:
         analytics = self._analytics_window
-        self._analytics_window = None
-        if self._analytics_cache is not None and (
-            analytics is None or self._analytics_cache[1] is analytics
-        ):
-            cached = self._analytics_cache[1]
-            self._analytics_cache = None
-            if cached is not analytics:
-                self._stack.removeWidget(cached)
-                cached.hide()
-                cached.deleteLater()
         if analytics is None:
             return
+        self._analytics_window = None
+        # Текущее окно из кэша убираем; кэшированные окна других книг
+        # оставляем — ключ включает отпечаток книги, keyword и версию
+        # алгоритма, устаревшие совпадения невозможны, объём режет LRU.
+        for key in [k for k, w in self._analytics_cache.items() if w is analytics]:
+            del self._analytics_cache[key]
         self._stack.removeWidget(analytics)
         analytics.hide()
         analytics.deleteLater()
         self._stack.setCurrentWidget(self.home_page)
+
+    def _cache_analytics(self, key: tuple, analytics: AnalyticsWindow) -> None:
+        """Положить окно аналитики в кэш (LRU, не больше MAX_CACHED_ANALYTICS)."""
+        cache = self._analytics_cache
+        cache[key] = analytics
+        cache.move_to_end(key)
+        while len(cache) > MAX_CACHED_ANALYTICS:
+            _old_key, evicted = cache.popitem(last=False)
+            if evicted is analytics:
+                continue
+            self._stack.removeWidget(evicted)
+            evicted.hide()
+            evicted.deleteLater()
 
     def _retire_analytics(self) -> None:
         """Закрыть аналитику, но сохранить виджет в кэше для той же книги."""
@@ -1095,7 +1109,7 @@ class MainWindow(QMainWindow):
         self._stack.removeWidget(analytics)
         analytics.hide()
         self._analytics_window = None
-        self._analytics_cache = (self._analytics_book_key(), analytics)
+        self._cache_analytics(self._analytics_book_key(), analytics)
 
     def open_folder_search(self) -> FolderSearchWindow:
         """Показать страницу папкового поиска (создаётся один раз, переиспользуется)."""
@@ -1184,11 +1198,23 @@ class MainWindow(QMainWindow):
         window.hide()
 
     def _analytics_book_key(self) -> tuple:
+        """Ключ кэша аналитики: книга целиком + keyword + версия алгоритма.
+
+        Отпечаток книги сам по себе keyword не ловит (разбиение могло
+        совпасть при другом keyword), а смена алгоритма в core должна
+        инвалидировать уже посчитанные окна.
+        """
         fingerprint = tuple(
             (c.chapter_id, c.title, len(c.content))
             for c in (self._book_chapters or ())
         )
-        return (self._filepath, len(self._text), fingerprint)
+        return (
+            self._filepath,
+            len(self._text),
+            fingerprint,
+            str(self._config.get("keyword") or ""),
+            ANALYSIS_ALGORITHM_VERSION,
+        )
 
     def _show_home(self) -> None:
         # Возврат домой: закладка читалки уже сохранена (hideEvent) —
@@ -1267,25 +1293,22 @@ class MainWindow(QMainWindow):
             return self._analytics_window
         self._dispose_reader()
         key = self._analytics_book_key()
-        cached = self._analytics_cache
-        if cached is not None and cached[0] == key:
-            analytics = cached[1]  # вкладки уже посчитаны — не пересчитываем
+        cached = self._analytics_cache.get(key)
+        if cached is not None:
+            analytics = cached  # вкладки уже посчитаны — не пересчитываем
+            self._analytics_cache.move_to_end(key)
             self._analytics_window = analytics
-            self._stack.addWidget(analytics)
+            if self._stack.indexOf(analytics) < 0:
+                self._stack.addWidget(analytics)
             self._stack.setCurrentWidget(analytics)
             return analytics
-        if cached is not None:
-            self._analytics_cache = None
-            self._stack.removeWidget(cached[1])
-            cached[1].hide()
-            cached[1].deleteLater()
         analytics = AnalyticsWindow(
             self, self._text, self._config, chapters=self._book_chapters
         )
         analytics.back_requested.connect(self._show_home)
         analytics.word_activated.connect(self._open_reader_with_query)
         self._analytics_window = analytics
-        self._analytics_cache = (key, analytics)
+        self._cache_analytics(key, analytics)
         self._stack.addWidget(analytics)
         self._stack.setCurrentWidget(analytics)
         return analytics
