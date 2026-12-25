@@ -31,6 +31,16 @@ from .annotations import (
     resolve_anchor,
     sort_annotations,
 )
+from .backup import (
+    BACKUP_FORMAT,
+    BACKUP_VERSION,
+    BackupData,
+    BackupError,
+    BackupExportSummary,
+    BackupImportSummary,
+    read_backup_zip,
+    write_backup_zip,
+)
 from .chapters import (
     chapters_containing,
     clamp_chapter_index,
@@ -122,6 +132,8 @@ from .text_io import (
 )
 
 __all__ = [
+    "BACKUP_FORMAT",
+    "BACKUP_VERSION",
     "BOOK_SUFFIXES",
     "COVER_MEDIA_EXTENSIONS",
     "DEFAULT_MAX_HITS",
@@ -136,6 +148,10 @@ __all__ = [
     "STOP_WORDS",
     "TEXT_SUFFIXES",
     "Annotation",
+    "BackupData",
+    "BackupError",
+    "BackupExportSummary",
+    "BackupImportSummary",
     "BookRecord",
     "BookSearchHit",
     "BookStats",
@@ -203,6 +219,7 @@ __all__ = [
     "parse_iso_datetime",
     "parse_names",
     "proofread",
+    "read_backup_zip",
     "read_book",
     "read_book_bytes",
     "read_book_full",
@@ -223,4 +240,5 @@ __all__ = [
     "top_words",
     "water_level",
     "water_percentage",
+    "write_backup_zip",
 ]

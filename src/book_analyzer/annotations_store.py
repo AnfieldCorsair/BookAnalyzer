@@ -268,6 +268,33 @@ class AnnotationStore:
         self.save()
         return annotation
 
+    def add_many(self, annotations: list[Annotation]) -> int:
+        """Слить внешние заметки (импорт резервной копии); вернуть число добавленных.
+
+        Пропускаются заметки с уже известным ``id`` и точные дубли
+        (книга+глава+цитата, как в ``add``): повторный импорт того же
+        архива ничего не плодит. Стор пишется на диск один раз.
+        """
+        added = 0
+        for annotation in annotations:
+            if annotation.book_path:
+                annotation.book_path = normalize_book_path(annotation.book_path)
+            if annotation.id and self.get(annotation.id) is not None:
+                continue
+            existing = self.find_duplicate(
+                annotation.book_path,
+                annotation.chapter_index,
+                annotation.quote,
+                annotation.book_id or None,
+            )
+            if existing is not None:
+                continue
+            self._annotations.append(annotation)
+            added += 1
+        if added:
+            self.save()
+        return added
+
     def update(self, annotation: Annotation) -> bool:
         for index, existing in enumerate(self._annotations):
             if existing.id == annotation.id:
