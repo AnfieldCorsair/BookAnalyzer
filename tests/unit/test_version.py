@@ -56,6 +56,17 @@ def test_version_info_matches_package_and_pyproject():
     assert product_version.group(1) == EXPECTED
 
 
+def test_readme_header_mentions_release_version():
+    """Заголовок README показывает релизную версию — пятое место сверки.
+
+    Заголовок окна главного окна проверяется в UI-тестах
+    (tests/ui/test_app.py): там Qt доступен, здесь — только файлы.
+    """
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"# 📖 Book Analyzer {EXPECTED}" in readme
+    assert f"тег `v{EXPECTED}`" in readme
+
+
 def test_license_ref_matches_root_license():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'license = "LicenseRef-MITNC-1.1"' in text

@@ -33,6 +33,10 @@
 |---|---|
 | ![Читалка, панель заметок](docs/screenshots/reader-annotations.png) | ![Аналитика, вкладка «Общее»](docs/screenshots/analytics-general.png) |
 
+| Читалка EPUB: обложка книги и заметка |
+|---|
+| ![Читалка EPUB с заметкой](docs/screenshots/reader-epub.png) |
+
 ## Возможности
 
 ### Загрузка и базовая статистика

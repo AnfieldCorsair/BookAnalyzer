@@ -23,8 +23,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from PySide6.QtCore import QBuffer, QIODevice
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QBuffer, QIODevice, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from book_analyzer.config import ConfigManager
@@ -72,17 +72,47 @@ _OPF = """<?xml version="1.0" encoding="utf-8"?>
 
 _CH1 = """<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Глава 1</title></head>
-<body><h1>Глава 1</h1><p>Текст электронной книги про сигналы и химиков.</p></body></html>
+<body><h1>Глава 1</h1>
+<p>Текст электронной книги про сигналы и химиков. Химик настраивал
+прибор всю ночь, а сигнал всё не шёл — только короткие всполохи
+на экране. «Сигнал нужен, — говорил он, — иначе зачем всё это?»</p>
+<p>К утру прибор ожил: ровная линия, дважды по кругу, и где-то
+вдалеке — ответ. Так начинается любая хорошая история про связь.</p>
+</body></html>
 """
+
+
+def _demo_cover_bytes() -> bytes:
+    """Обложка демо-EPUB: заливка + название/автор — карточка не похожа на заглушку."""
+    pixmap = QPixmap(300, 450)
+    pixmap.fill(QColor("#336699"))
+    painter = QPainter(pixmap)
+    painter.fillRect(0, 300, 300, 150, QColor("#2a4d73"))
+    painter.setPen(QColor("#ffffff"))
+    title_font = QFont("Sans", 30, QFont.Weight.Bold)
+    painter.setFont(title_font)
+    painter.drawText(
+        pixmap.rect(),
+        Qt.AlignmentFlag.AlignCenter,
+        "Электронная\nКнига",
+    )
+    author_font = QFont("Sans", 17)
+    painter.setFont(author_font)
+    painter.drawText(
+        QPixmap.rect(pixmap).adjusted(0, 290, 0, 140),
+        Qt.AlignmentFlag.AlignCenter,
+        "Автор Примеров",
+    )
+    painter.end()
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    pixmap.save(buffer, "JPG")
+    return bytes(buffer.data())
 
 
 def _write_demo_epub(path: Path) -> None:
     """Минимальный EPUB с обложкой — карточка библиотеки в кадре главного окна."""
-    pixmap = QPixmap(60, 90)
-    pixmap.fill(QColor("#336699"))
-    buffer = QBuffer()
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    pixmap.save(buffer, "JPG")
+    cover_bytes = _demo_cover_bytes()
     with zipfile.ZipFile(path, "w") as archive:
         info = zipfile.ZipInfo("mimetype")
         info.compress_type = zipfile.ZIP_STORED
@@ -90,7 +120,7 @@ def _write_demo_epub(path: Path) -> None:
         archive.writestr("META-INF/container.xml", _CONTAINER_XML)
         archive.writestr("OPF/content.opf", _OPF)
         archive.writestr("OPF/ch1.xhtml", _CH1)
-        archive.writestr("OPF/cover.jpg", bytes(buffer.data()))
+        archive.writestr("OPF/cover.jpg", cover_bytes)
 
 
 def grab(widget, name: str) -> Path:
@@ -166,6 +196,27 @@ def main() -> int:
             reader.load_chapter(1)
             grab(reader, "reader-continuous.png")
             reader.close()
+
+            # Настоящий EPUB: файл книги с обложкой грузится обычным путём,
+            # глава — из spine, заметка поверх текста (кадр reader-epub.png).
+            window.load_book(demo_epub)
+            epub_reader = window.open_reader()
+            if epub_reader is not None:
+                found_epub = epub_reader.text_area.document().find(
+                    "сигнал", QTextCursor(epub_reader.text_area.document())
+                )
+                if not found_epub.isNull():
+                    epub_reader.text_area.setTextCursor(found_epub)
+                    epub_reader.create_annotation_from_selection(
+                        color="yellow", note="Сигнал — центральный образ книги."
+                    )
+                    collapsed_epub = QTextCursor(found_epub)
+                    collapsed_epub.setPosition(found_epub.position())
+                    epub_reader.text_area.setTextCursor(collapsed_epub)
+                epub_reader.annotations_button.setChecked(True)
+                grab(epub_reader, "reader-epub.png")
+                epub_reader.annotations_button.setChecked(False)
+                epub_reader.close()
 
         window.resize(900, 700)  # аналитика — страница того же окна
         analytics = window.open_analytics()
