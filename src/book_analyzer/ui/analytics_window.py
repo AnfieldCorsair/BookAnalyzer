@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """«Лаборатория текста»: шесть вкладок аналитики на QTabWidget.
 
 Расчёты — ленивые: вкладка считается при первом показе, чтобы окно не

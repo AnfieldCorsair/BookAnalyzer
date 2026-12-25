@@ -1,14 +1,20 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """Настройки приложения (JSON) — порт ConfigManager из legacy.
 
 Поведение повторяет оригинал: файл создаётся при первом запуске,
 битый JSON молча игнорируется, отсутствующая тема откатывается к Dark.
-Путь теперь можно передать явно (для тестов и будущего переезда на
-platformdirs/QSettings в фазе PySide UI).
+Без явного пути конфиг лежит в платформенной папке приложения
+(`default_config_path`); старый `./config.json` однократно мигрирует туда
+(`resolve_config_path`), чтобы закладки пользователей legacy не потерялись.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -65,11 +71,41 @@ DEFAULT_THEMES: dict[str, dict[str, str]] = {
 }
 
 
-class ConfigManager:
-    """JSON-конфиг с дефолтами; ``path`` относителен CWD по умолчанию (legacy)."""
+def default_config_path() -> Path:
+    """Платформенный путь конфига: %APPDATA%/BookAnalyzer, ~/Library/…, $XDG_CONFIG_HOME/…"""
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "BookAnalyzer" / "config.json"
 
-    def __init__(self, path: str | Path = "config.json") -> None:
-        self.path = Path(path)
+
+def resolve_config_path(path: str | Path | None = None) -> Path:
+    """Итоговый путь конфига с одноразовой миграцией legacy `./config.json`."""
+    if path is not None:
+        return Path(path)
+    target = default_config_path()
+    legacy = Path("config.json")
+    try:
+        same_file = legacy.resolve() == target.resolve()
+    except OSError:
+        same_file = False
+    if not same_file and legacy.exists() and not target.exists():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(legacy, target)
+        except OSError:
+            pass
+    return target
+
+
+class ConfigManager:
+    """JSON-конфиг с дефолтами; без ``path`` — платформенный путь с миграцией legacy."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = resolve_config_path(path)
         # Глубокая копия дефолтов: вложенный dict bookmarks нельзя шарить.
         self.config: dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
         self.load_config()
@@ -88,6 +124,7 @@ class ConfigManager:
 
     def save_config(self) -> None:
         try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("w", encoding="utf-8") as fh:
                 json.dump(self.config, fh, indent=4, ensure_ascii=False)
         except Exception:  # noqa: BLE001, S110 -- как в legacy: ошибка записи не должна ронять приложение

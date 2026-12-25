@@ -50,3 +50,48 @@ def test_unknown_theme_falls_back_to_dark(tmp_path):
     manager = ConfigManager(tmp_path / "config.json")
     manager.set("current_theme", "Несуществующая")
     assert manager.get_colors()["bg_main"] == "#2b2b2b"  # Dark
+
+
+def test_default_config_path_per_platform(tmp_path, monkeypatch):
+    import sys
+
+    from book_analyzer.config import default_config_path
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert default_config_path() == tmp_path / "appdata" / "BookAnalyzer" / "config.json"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert default_config_path() == tmp_path / "xdg" / "BookAnalyzer" / "config.json"
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert default_config_path() == (
+        tmp_path / "home" / "Library" / "Application Support" / "BookAnalyzer" / "config.json"
+    )
+
+
+def test_legacy_config_migrates_once(tmp_path, monkeypatch):
+    import sys
+
+    from book_analyzer.config import resolve_config_path
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"bookmarks": {"a.txt": {"chapter": 2, "yview": 0.5}}}),
+        encoding="utf-8",
+    )
+
+    target = resolve_config_path()
+    assert target == tmp_path / "xdg" / "BookAnalyzer" / "config.json"
+    assert json.loads(target.read_text(encoding="utf-8"))["bookmarks"] == {
+        "a.txt": {"chapter": 2, "yview": 0.5}
+    }
+
+    # Второй вызов не перезаписывает уже существующий платформенный конфиг.
+    target.write_text(json.dumps({"keyword": "chapter"}), encoding="utf-8")
+    assert resolve_config_path() == target
+    assert json.loads(target.read_text(encoding="utf-8")) == {"keyword": "chapter"}

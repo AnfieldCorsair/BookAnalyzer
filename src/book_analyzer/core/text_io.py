@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """Чтение книг: декодирование UTF-8 с fallback на CP1251 (как в legacy)."""
 
 from __future__ import annotations

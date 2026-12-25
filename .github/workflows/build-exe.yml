@@ -1,0 +1,62 @@
+name: build-exe
+
+# Сборка Windows `.exe` (onedir, PyInstaller). Запуск — вручную или по тегу
+# вида v1.0.0a1: тег создаёт GitHub prerelease с zip-архивом и SHA-256.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    name: Windows exe (onedir)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[exe]"
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = python -c "import sys; sys.path.insert(0, 'src'); from book_analyzer import __version__; print(__version__)"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          echo "Version: $version"
+      - name: Build with PyInstaller
+        run: pyinstaller packaging/book_analyzer.spec --noconfirm
+      - name: Smoke test built exe
+        run: |
+          & dist/BookAnalyzer/BookAnalyzer.exe --version
+          & dist/BookAnalyzer/BookAnalyzer.exe --smoke-test
+      - name: Archive and checksum
+        id: archive
+        shell: pwsh
+        run: |
+          $zip = "BookAnalyzer-${{ steps.version.outputs.version }}-win64.zip"
+          Compress-Archive -Path dist/BookAnalyzer -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -FilePath "$zip.sha256" -Encoding utf8
+          "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          echo "SHA256: $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BookAnalyzer-${{ steps.version.outputs.version }}-win64
+          path: |
+            ${{ steps.archive.outputs.zip }}
+            ${{ steps.archive.outputs.zip }}.sha256
+      - name: Publish prerelease (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" "${{ steps.archive.outputs.zip }}" "${{ steps.archive.outputs.zip }}.sha256" --prerelease --title "BookAnalyzer ${{ steps.version.outputs.version }}" --generate-notes
