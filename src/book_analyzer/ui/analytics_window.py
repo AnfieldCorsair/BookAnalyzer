@@ -110,13 +110,22 @@ class AnalyticsWindow(QWidget):
     back_requested = Signal()
 
     def __init__(
-        self, parent: QWidget | None, text: str, config: ConfigManager
+        self,
+        parent: QWidget | None,
+        text: str,
+        config: ConfigManager,
+        *,
+        chapters: list[Chapter] | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
         self._text = text
         keyword = str(config.get("keyword") or "глава")
-        self._chapters: list[Chapter] = split_chapters(text, keyword)
+        # EPUB приносит главы готовыми (по spine) — как в читалке;
+        # .txt по-прежнему режется по keyword из текста.
+        self._chapters: list[Chapter] = (
+            list(chapters) if chapters else split_chapters(text, keyword)
+        )
         self._loaded_tabs: set[int] = set()
 
         self.setObjectName("analyticsWindow")

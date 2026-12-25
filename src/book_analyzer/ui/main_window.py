@@ -396,7 +396,9 @@ class MainWindow(QMainWindow):
             return None
         self._dispose_analytics()
         self._dispose_reader()
-        analytics = AnalyticsWindow(self, self._text, self._config)
+        analytics = AnalyticsWindow(
+            self, self._text, self._config, chapters=self._book_chapters
+        )
         analytics.back_requested.connect(self._show_home)
         self._analytics_window = analytics
         self._stack.addWidget(analytics)
