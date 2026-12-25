@@ -17,6 +17,10 @@ QMainWindow, QDialog {{
     background-color: {c['bg_main']};
     color: {c['fg_main']};
 }}
+QWidget#readerWindow, QWidget#readerToolbar, QWidget#readerNav,
+QWidget#readerProgressRow, QWidget#homePage, QWidget#tocPane {{
+    background-color: {c['bg_main']};
+}}
 QLabel {{
     background-color: transparent;
     color: {c['fg_main']};

@@ -62,11 +62,12 @@ def main() -> int:
         config = ConfigManager(Path(tmp) / "config.json")
         window = MainWindow(config)
         window.load_text(DEMO_TEXT, "demo.txt")
-        window.resize(620, 560)
+        window.resize(760, 760)
 
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         grab(window, "main-window.png")
 
+        window.resize(1100, 750)  # читалка — страница того же окна
         reader = window.open_reader()
         if reader is not None:
             reader.load_chapter(1)
@@ -77,6 +78,10 @@ def main() -> int:
             reader.typography_button.setChecked(True)
             grab(reader, "reader-typography.png")
             reader.typography_button.setChecked(False)
+            # Непрерывный режим: все главы одной лентой.
+            reader.continuous_mode_button.click()
+            reader.load_chapter(1)
+            grab(reader, "reader-continuous.png")
             reader.close()
 
         analytics = window.open_analytics()

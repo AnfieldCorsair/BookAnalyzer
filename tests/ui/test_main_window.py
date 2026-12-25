@@ -89,3 +89,44 @@ def test_settings_saved_closes_child_windows(qtbot, loaded_window):
     assert not analytics.isVisible()
     assert loaded_window._reader_window is None
     assert loaded_window._analytics_window is None
+
+
+def test_recent_books_recorded_on_load(main_window, config, tmp_path):
+    book = tmp_path / "recent.txt"
+    book.write_text(SAMPLE_TEXT, encoding="utf-8")
+
+    assert main_window.load_book(book) is True
+
+    assert config.get("recent_books")[0] == str(book)
+    assert config.get("last_book") == str(book)
+    assert main_window.recent_book_paths()[0] == str(book)
+
+
+def test_open_recent_book_resumes_bookmark(main_window, config, tmp_path):
+    book = tmp_path / "recent.txt"
+    book.write_text(SAMPLE_TEXT, encoding="utf-8")
+    config.save_bookmark(str(book), 1, 0.0)
+
+    reader = main_window.open_recent_book(book)
+
+    assert reader is not None
+    assert reader.current_chapter_index == 1
+    assert main_window.on_home_page is False
+
+
+def test_restore_last_book_autoopens_reader(qtbot, config, tmp_path):
+    from book_analyzer.ui.main_window import MainWindow
+
+    book = tmp_path / "last.txt"
+    book.write_text(SAMPLE_TEXT, encoding="utf-8")
+    config.set_many({"last_book": str(book)})
+    config.save_bookmark(str(book), 2, 0.0)
+
+    window = MainWindow(config)
+    qtbot.addWidget(window)
+    window.show()
+
+    qtbot.waitUntil(lambda: window._reader_window is not None, timeout=3000)
+    assert window.filepath == str(book)
+    assert window._reader_window.current_chapter_index == 2
+    assert window.on_home_page is False
