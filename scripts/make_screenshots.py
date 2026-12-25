@@ -27,6 +27,7 @@ from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
+from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
 from book_analyzer.ui.main_window import MainWindow
 
@@ -135,8 +136,35 @@ def grab(widget, name: str) -> Path:
     return path
 
 
+def _tag_mismatch() -> str | None:
+    """Ближайший git-тег против версии в коде; None — совпадают или тегов нет."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "describe", "--tags", "--abbrev=0"],
+            cwd=Path(__file__).resolve().parent.parent,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    tag = result.stdout.strip().lstrip("v")
+    if tag and tag != __version__:
+        return f"git-тег {tag} не совпадает с версией в коде {__version__}"
+    return None
+
+
 def main() -> int:
     global app
+    mismatch = _tag_mismatch()
+    if mismatch:
+        print(f"Скриншоты не сняты: {mismatch}", file=sys.stderr)
+        return 2
     app = QApplication(sys.argv)
     app.setApplicationName("BookAnalyzer")
 
@@ -144,6 +172,14 @@ def main() -> int:
         tmp_path = Path(tmp)
         config = ConfigManager(tmp_path / "config.json")
         window = MainWindow(config)
+        expected_title = f"Анализатор текста — BookAnalyzer {__version__}"
+        if window.windowTitle() != expected_title:
+            print(
+                f"Скриншоты не сняты: заголовок окна {window.windowTitle()!r} "
+                f"не совпадает с ожидаемым {expected_title!r}",
+                file=sys.stderr,
+            )
+            return 2
         # Реальные файлы: библиотека на главном окне — карточки с метаданными.
         demo_epub = tmp_path / "Электронная Книга.epub"
         _write_demo_epub(demo_epub)

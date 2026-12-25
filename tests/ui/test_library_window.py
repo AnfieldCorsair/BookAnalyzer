@@ -357,3 +357,25 @@ def test_generated_cover_for_txt_without_cover(main_window, tmp_path):
     assert found_light  # название/рамка нарисованы белым
     icon = main_window.recent_books_list.item(0).icon()
     assert not icon.isNull()
+
+
+def test_manual_reseed_adds_missing_recent_books(main_window, config, tmp_path):
+    one = tmp_path / "one.txt"
+    one.write_text(TXT_ONE, encoding="utf-8")
+    assert main_window.load_book(one) is True
+    assert len(main_window.library_books()) == 1
+
+    two = tmp_path / "two.txt"
+    two.write_text(TXT_TWO, encoding="utf-8")
+    config.set_many({"recent_books": [str(one), str(two)]})
+
+    added = main_window._seed_library_from_recent(force=True)
+    assert added == 1
+    titles = {r.title for r in main_window.library_books()}
+    assert titles == {"Мастер и Маргарита", "Тихий Дон"}
+
+    # Повторное пересидирование дублей не плодит и карточки не трогает.
+    assert main_window._seed_library_from_recent(force=True) == 0
+    assert len(main_window.library_books()) == 2
+    # Кнопка на панели библиотеки подключена к тому же действию.
+    assert main_window.library_reseed_button is not None
