@@ -2,6 +2,7 @@
 
 import zipfile
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 import pytest
@@ -246,7 +247,7 @@ def test_search_folder_mixed_formats(tmp_path):
     fb2_hit = next(h for h in result.hits if h.file_path.endswith("book.fb2"))
     assert fb2_hit.chapter_title == "Глава 1" and fb2_hit.chapter_index == 0
     md_hit = next(h for h in result.hits if h.file_path.endswith("b.md"))
-    assert md_hit.line_no == 2 and md_hit.chapter_index is None
+    assert md_hit.line_no == 2 and md_hit.chapter_title == "Заметка"  # заголовок # — глава MD
     txt_hit = next(h for h in result.hits if h.file_path.endswith("a.txt"))
     assert txt_hit.chapter_title == "Глава 1"
     assert all("сигнал" in h.snippet.casefold() for h in result.hits)
@@ -265,3 +266,37 @@ def test_search_folder_recursive_truncation_and_size(tmp_path):
     oversized = search_folder(folder, "сигнал", max_file_size=10)
     assert oversized.files_searched == 0 and oversized.hits == ()
     assert any("слишком большой" in msg for _, msg in oversized.errors)
+
+
+def test_extract_markdown_chapters_by_headings():
+    md = (
+        "Преамбула без заголовка.\n"
+        "# Глава первая\n"
+        "сигнал один\n"
+        "### Подраздел\n"
+        "текст подраздела\n"
+        "# Глава вторая\n"
+        "сигнал два\n"
+    )
+    doc = extract_document(md.encode(), "notes.md")
+    assert doc.format == "md"
+    assert doc.chapters is not None
+    assert [c.title for c in doc.chapters] == [
+        "Вступление",
+        "Глава первая",
+        "Глава вторая",
+    ]
+    assert "Подраздел" in doc.chapters[1].content  # ### остаётся в теле главы
+    assert extract_document(b"plain\ntext\n", "nohead.md").chapters is None
+
+
+def test_search_folder_md_hit_has_chapter():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "n.md").write_text(
+            "Преамбула.\n# Глава окна\nсигнал строка\n", encoding="utf-8"
+        )
+        result = search_folder(tmp, "сигнал")
+        assert result.total_matches == 1
+        assert result.hits[0].chapter_title == "Глава окна"

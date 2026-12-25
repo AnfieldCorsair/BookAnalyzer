@@ -461,6 +461,43 @@ def _fb2_document(data: bytes) -> ExtractedDocument:
     )
 
 
+_MD_HEADING = re.compile(r"^#{1,2}\s+(.*\S)\s*$")
+
+
+def _markdown_chapters(text: str) -> tuple[Chapter, ...] | None:
+    """Главы Markdown по заголовкам ``#``/``##``; без заголовков — None.
+
+    Текст до первого заголовка становится вводной главой «Вступление»,
+    чтобы совпадения в преамбуле тоже имели главу.
+    """
+    chapters: list[Chapter] = []
+    title: str | None = None
+    buffer: list[str] = []
+    seen_heading = False
+
+    def flush() -> None:
+        nonlocal title, buffer
+        if title is not None:
+            chapters.append(Chapter(title, "\n".join(buffer)))
+        title, buffer = None, []
+
+    for line in text.splitlines():
+        match = _MD_HEADING.match(line)
+        if match:
+            if not seen_heading and any(part.strip() for part in buffer):
+                chapters.append(Chapter("Вступление", "\n".join(buffer)))
+                buffer = []
+            else:
+                flush()
+            seen_heading = True
+            title = match.group(1).strip().rstrip("#").strip()
+        else:
+            buffer.append(line)
+    if seen_heading:
+        flush()
+    return tuple(chapters) if seen_heading and chapters else None
+
+
 def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
     """Текст из байтов файла; формат — по содержимому, затем по имени.
 
@@ -492,8 +529,9 @@ def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
             text=html_to_text(_decode_markup_bytes(data)), format="html"
         )
     if fmt == "md":
+        text = _reject_binary(_decode_markup_bytes(data))
         return ExtractedDocument(
-            text=_reject_binary(_decode_markup_bytes(data)), format="md"
+            text=text, format="md", chapters=_markdown_chapters(text)
         )
     text = decode_book_bytes(data)
     _reject_binary(text)

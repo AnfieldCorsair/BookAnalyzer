@@ -67,7 +67,7 @@ class BookRecord:
     path: str
     title: str
     author: str = ""
-    format: str = "txt"  # "txt" | "epub" | "fb2"
+    format: str = "txt"  # "txt" | "epub" | "fb2" | "md" | "html" | "docx" | "odt" | "rtf"
     chapters: int = 0
     words: int = 0
     size_bytes: int = 0
@@ -120,7 +120,7 @@ class BookRecord:
             path=path,
             title=text_field("title"),
             author=text_field("author"),
-            format=fmt if fmt in ("txt", "epub", "fb2") else "txt",
+            format=fmt if fmt in ("txt", "epub", "fb2", "md", "html", "docx", "odt", "rtf") else "txt",
             chapters=int_field("chapters"),
             words=int_field("words"),
             size_bytes=int_field("size_bytes"),
@@ -195,7 +195,7 @@ def build_record(
         path=str(path),
         title=resolved_title,
         author=author.strip(),
-        format=format if format in ("epub", "fb2") else "txt",
+        format=format if format in ("epub", "fb2", "md", "html", "docx", "odt", "rtf") else "txt",
         chapters=max(0, chapters),
         words=max(0, words),
         size_bytes=max(0, size_bytes),
