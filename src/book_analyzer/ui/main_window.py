@@ -48,7 +48,9 @@ from book_analyzer.core import (
     basic_stats,
     book_id_for_path,
     build_record,
+    classify_text_name,
     extract_cover,
+    extract_document_from_path,
     format_int,
     format_reading_time,
     iter_book_files,
@@ -64,6 +66,7 @@ logger = logging.getLogger(__name__)
 # Цвета «корешков»-заглушек для книг без обложки (палитра тёмная, текст белый).
 _PLACEHOLDER_COLORS = ("#5b7553", "#7a5c48", "#4f6d7a", "#6d5a7a", "#7a6a3f", "#54687f")
 from book_analyzer.ui.analytics_window import AnalyticsWindow
+from book_analyzer.ui.folder_search_window import FolderSearchWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
 from book_analyzer.ui.settings_dialog import SettingsDialog
@@ -83,6 +86,7 @@ class MainWindow(QMainWindow):
         self._book_chapters: list[Chapter] | None = None
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
+        self._folder_search_window: FolderSearchWindow | None = None
         # Библиотека поверх недавних: метаданные по book_id + обложки;
         # старые recent_books/book_meta сидируются в стор один раз.
         self._library = LibraryStore(config.library_path, config.covers_dir)
@@ -168,10 +172,17 @@ class MainWindow(QMainWindow):
         self.library_import_button = QPushButton("Импорт папки…")
         self.library_import_button.setObjectName("libraryImportButton")
         self.library_import_button.setToolTip(
-            "Добавить в библиотеку все книги (.txt/.epub) из папки с подпапками"
+            "Добавить в библиотеку все книги (.txt/.epub/.fb2) из папки с подпапками"
         )
         self.library_import_button.clicked.connect(self.open_import_folder_dialog)
         library_controls.addWidget(self.library_import_button)
+        self.folder_search_button = QPushButton("Поиск по папке…")
+        self.folder_search_button.setObjectName("folderSearchButton")
+        self.folder_search_button.setToolTip(
+            "Найти текст во всех файлах папки (.txt/.md/.html/.docx/.odt/.rtf/.epub/.fb2)"
+        )
+        self.folder_search_button.clicked.connect(self.open_folder_search)
+        library_controls.addWidget(self.folder_search_button)
         library_layout.addLayout(library_controls)
 
         self.recent_books_list = QListWidget()
@@ -262,6 +273,33 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Ошибка", str(exc))
             return False
         self.load_text(loaded.text, str(path), chapters=loaded.chapters, loaded=loaded)
+        return True
+
+    def load_extracted_document(self, path: str | Path) -> bool:
+        """Открыть текстовый документ (.md/.html/.docx/.odt/.rtf) в читалке.
+
+        Текст извлечён ядром поиска (``core.extract``); главы — если
+        формат их даёт (Markdown-заголовки), иначе читалка нарежет по
+        ключевому слову. В библиотеку заносится с настоящим форматом.
+        """
+        try:
+            doc = extract_document_from_path(path)
+            size_bytes = Path(path).stat().st_size
+        except Exception as exc:  # noqa: BLE001 - как load_book: текст ошибки пользователю
+            QMessageBox.critical(self, "Ошибка", str(exc))
+            return False
+        chapters = list(doc.chapters) if doc.chapters else None
+        loaded = LoadedBook(
+            text=doc.text,
+            chapters=chapters,
+            book_id=book_id_for_path(path),
+            format=doc.format,
+            title=doc.title,
+            author=doc.author,
+            cover=None,
+            size_bytes=size_bytes,
+        )
+        self.load_text(doc.text, str(path), chapters=chapters, loaded=loaded)
         return True
 
     def load_text(
@@ -360,7 +398,20 @@ class MainWindow(QMainWindow):
             if not isinstance(path, str) or not Path(path).is_file():
                 continue
             try:
-                loaded = read_book_full_detailed(path)
+                fmt = classify_text_name(Path(path).name)
+                if fmt is not None and fmt not in ("txt", "epub", "fb2"):
+                    doc = extract_document_from_path(path)
+                    loaded = LoadedBook(
+                        text=doc.text,
+                        chapters=list(doc.chapters) if doc.chapters else None,
+                        book_id=book_id_for_path(path),
+                        format=doc.format,
+                        title=doc.title,
+                        author=doc.author,
+                        size_bytes=Path(path).stat().st_size,
+                    )
+                else:
+                    loaded = read_book_full_detailed(path)
             except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует остальных
                 logger.warning("Не удалось сидировать книгу %s в библиотеку: %s", path, exc)
                 continue
@@ -835,6 +886,7 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         self._dispose_reader()
         self._dispose_analytics()
+        self._dispose_folder_search()
         self.statusBar().showMessage("Настройки сохранены")
 
     def _dispose_reader(self) -> None:
@@ -877,6 +929,61 @@ class MainWindow(QMainWindow):
         self._analytics_window = None
         self._analytics_cache = (self._analytics_book_key(), analytics)
 
+    def open_folder_search(self) -> FolderSearchWindow:
+        """Показать страницу папкового поиска (создаётся один раз, переиспользуется)."""
+        window = self._folder_search_window
+        if window is None:
+            window = FolderSearchWindow(self)
+            window.back_requested.connect(self._show_home)
+            window.hit_activated.connect(self._open_search_hit)
+            self._folder_search_window = window
+        self._stack.addWidget(window)
+        self._stack.setCurrentWidget(window)
+        return window
+
+    def _retire_folder_search(self) -> None:
+        """Снять страницу поиска со стека, сохранив виджет для повторного открытия."""
+        window = self._folder_search_window
+        if window is None:
+            return
+        if self._stack.indexOf(window) >= 0:
+            self._stack.removeWidget(window)
+        window.hide()
+
+    def _dispose_folder_search(self) -> None:
+        window = self._folder_search_window
+        self._folder_search_window = None
+        if window is None:
+            return
+        if self._stack.indexOf(window) >= 0:
+            self._stack.removeWidget(window)
+        window.hide()
+        window.deleteLater()
+
+    def _open_search_hit(
+        self, path: str, query: str, offset: int, case_sensitive: bool, whole_word: bool
+    ) -> None:
+        """Открыть файл из результатов папкового поиска точно на совпадении."""
+        fmt = classify_text_name(Path(path).name)
+        if fmt in ("txt", "epub", "fb2"):
+            opened = self.load_book(path)
+        else:
+            opened = self.load_extracted_document(path)
+        if not opened:
+            return
+        reader = self.open_reader()
+        if reader is None:
+            return
+        reader.search_edit.setText(query)
+        hits = reader.run_global_search(
+            query, whole_word=whole_word, case_sensitive=case_sensitive
+        )
+        target = next((hit for hit in hits if hit.offset == offset), None)
+        if target is None and hits:
+            target = hits[0]
+        if target is not None:
+            reader.jump_to_search_hit(target)
+
     def _analytics_book_key(self) -> tuple:
         fingerprint = tuple(
             (c.chapter_id, c.title, len(c.content))
@@ -887,6 +994,7 @@ class MainWindow(QMainWindow):
     def _show_home(self) -> None:
         # Возврат домой: закладка читалки уже сохранена (hideEvent) —
         # обновим прогресс недавних и видимость кнопки продолжения.
+        self._retire_folder_search()
         self._refresh_recent_books()
         self._refresh_bookmark_button()
         self._stack.setCurrentWidget(self.home_page)
@@ -897,6 +1005,7 @@ class MainWindow(QMainWindow):
 
     def _show_reader(self, reader: ReaderWindow) -> ReaderWindow:
         self._retire_analytics()
+        self._retire_folder_search()
         self._dispose_reader()
         reader.back_requested.connect(self._show_home)
         self._reader_window = reader
