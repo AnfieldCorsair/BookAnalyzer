@@ -23,7 +23,7 @@ VSVersionInfo(
         StringStruct('LegalCopyright', 'Copyright (c) 2026 AnfieldCorsair'),
         StringStruct('OriginalFilename', 'BookAnalyzer.exe'),
         StringStruct('ProductName', 'BookAnalyzer'),
-        StringStruct('ProductVersion', '1.0.0a1')])
+        StringStruct('ProductVersion', '1.0.0a2')])
       ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]

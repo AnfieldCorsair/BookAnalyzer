@@ -20,8 +20,17 @@ from typing import Any
 
 # Именованные цвета выделений; UI мапит ключи в QColor.
 HIGHLIGHT_COLORS = ("yellow", "green", "blue", "pink")
+HIGHLIGHT_COLOR_LABELS = {
+    "yellow": "Жёлтый",
+    "green": "Зелёный",
+    "blue": "Синий",
+    "pink": "Розовый",
+}
 DEFAULT_COLOR = "yellow"
 CONTEXT_LENGTH = 40
+# Выделение длиннее этого разумного порога не создаём: оно раздувает стор
+# и замедляет поиск цитаты. UI предупреждает пользователя.
+MAX_QUOTE_LENGTH = 2000
 
 
 def now_iso() -> str:
@@ -67,11 +76,36 @@ class Annotation:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Annotation:
+        """Собрать модель из словаря стора.
+
+        Бросает ``ValueError`` (для не-словаря — ``TypeError``) на мусоре,
+        который нельзя починить молча:
+        пустая/отсутствующая цитата, нечисловой/отрицательный/bool
+        ``chapter_index``. Остальные поля толерантны (неизвестный цвет →
+        дефолтный, отсутствующие id/таймстампы генерируются). Решение
+        «пропустить битую запись» — за вызывающим стором.
+        """
+        if not isinstance(data, dict):
+            raise TypeError(f"annotation payload is not a mapping: {type(data)!r}")
+        quote = str(data.get("quote") or "")
+        if not quote.strip():
+            raise ValueError("annotation without quote")
+        raw_index = data.get("chapter_index", 0)
+        if isinstance(raw_index, bool) or (
+            isinstance(raw_index, float) and not raw_index.is_integer()
+        ):
+            raise ValueError(f"invalid chapter_index: {raw_index!r}")
+        try:
+            chapter_index = int(raw_index)  # "2" допустим, "мусор" — нет
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid chapter_index: {raw_index!r}") from exc
+        if chapter_index < 0:
+            raise ValueError(f"negative chapter_index: {chapter_index}")
         color = str(data.get("color") or DEFAULT_COLOR)
         return cls(
             book_path=str(data.get("book_path") or ""),
-            chapter_index=int(data.get("chapter_index") or 0),
-            quote=str(data.get("quote") or ""),
+            chapter_index=chapter_index,
+            quote=quote,
             prefix=str(data.get("prefix") or ""),
             suffix=str(data.get("suffix") or ""),
             note=str(data.get("note") or ""),
@@ -114,27 +148,74 @@ def create_anchor(
     return start, end, prefix, suffix
 
 
+def _common_prefix_length(left: str, right: str) -> int:
+    limit = min(len(left), len(right))
+    index = 0
+    while index < limit and left[index] == right[index]:
+        index += 1
+    return index
+
+
+def _common_suffix_length(left: str, right: str) -> int:
+    limit = min(len(left), len(right))
+    index = 0
+    while index < limit and left[-1 - index] == right[-1 - index]:
+        index += 1
+    return index
+
+
+def _context_score(
+    content: str, start: int, end: int, annotation: Annotation
+) -> int:
+    """Совпадение сохранённого контекста вокруг кандидата.
+
+    Считается посимвольно (общий суффикс префикса + общий префикс
+    суффикса): правка текста внутри окрестности не обнуляет счёт, а лишь
+    снижает его — поэтому при повторах цитаты выбирается всё ещё та,
+    чья окрестность ближе к исходной.
+    """
+    actual_prefix = content[max(0, start - CONTEXT_LENGTH) : start]
+    actual_suffix = content[end : end + CONTEXT_LENGTH]
+    return _common_suffix_length(annotation.prefix, actual_prefix) + (
+        _common_prefix_length(annotation.suffix, actual_suffix)
+    )
+
+
 def resolve_anchor(content: str, annotation: Annotation) -> tuple[int, int] | None:
     """Найти актуальную позицию цитаты в (возможно изменившемся) тексте.
 
-    Кандидаты ранжируются совпадением сохранённого контекста вокруг;
-    при равенстве — первое вхождение. ``None`` — цитата не находится.
+    Кандидаты ранжируются частичным совпадением сохранённого контекста
+    вокруг (см. ``_context_score``); при равенстве — первое вхождение.
+    ``None`` — цитата не находится.
     """
     starts = _occurrences(content, annotation.quote)
     if not starts:
         return None
     end_offset = len(annotation.quote)
-
-    def score(start: int) -> int:
-        value = 0
-        if annotation.prefix and content[max(0, start - len(annotation.prefix)) : start] == annotation.prefix:
-            value += 1
-        if annotation.suffix and content[start + end_offset : start + end_offset + len(annotation.suffix)] == annotation.suffix:
-            value += 1
-        return value
-
-    best = max(starts, key=lambda s: (score(s), -s))
+    best = max(
+        starts,
+        key=lambda s: (_context_score(content, s, s + end_offset, annotation), -s),
+    )
     return best, best + end_offset
+
+
+def find_duplicate(
+    annotations: list[Annotation], chapter_index: int, quote: str
+) -> Annotation | None:
+    """Существующая аннотация с той же цитатой в той же главе, если есть.
+
+    Фильтрацию по книге делает вызывающий (стор нормализует пути).
+    """
+    cleaned = quote.strip()
+    if not cleaned:
+        return None
+    for annotation in annotations:
+        if (
+            annotation.chapter_index == chapter_index
+            and annotation.quote.strip() == cleaned
+        ):
+            return annotation
+    return None
 
 
 def sort_annotations(annotations: list[Annotation]) -> list[Annotation]:
@@ -144,13 +225,27 @@ def sort_annotations(annotations: list[Annotation]) -> list[Annotation]:
     )
 
 
+def _heading_text(title: str) -> str:
+    """Однострочный безопасный заголовок: без переводов строк и без
+    ведущих ``#``, которые превратили бы текст книги в структуру."""
+    text = " ".join(str(title).split()) or "Без названия"
+    leading = len(text) - len(text.lstrip("#"))
+    if leading:
+        text = "\\#" * leading + text[leading:]
+    return text
+
+
 def export_markdown(
     annotations: list[Annotation],
     chapter_titles: list[str] | dict[int, str],
     book_title: str,
 ) -> str:
-    """Экспорт заметок книги в Markdown с группировкой по главам."""
-    lines = [f"# {book_title}", ""]
+    """Экспорт заметок книги в Markdown с группировкой по главам.
+
+    Цвет выделения пишется строкой-пометкой (Markdown фон не умеет),
+    заголовки экранируются от инъекции структуры (см. ``_heading_text``).
+    """
+    lines = [f"# {_heading_text(book_title)}", ""]
     grouped: dict[int, list[Annotation]] = {}
     for annotation in sort_annotations(annotations):
         grouped.setdefault(annotation.chapter_index, []).append(annotation)
@@ -161,11 +256,16 @@ def export_markdown(
             title = chapter_titles[chapter_index]
         else:
             title = f"Глава {chapter_index + 1}"
-        lines.append(f"## {title}")
+        lines.append(f"## {_heading_text(title)}")
         lines.append("")
         for annotation in grouped[chapter_index]:
             for quote_line in annotation.quote.splitlines() or [annotation.quote]:
                 lines.append(f"> {quote_line}")
+            color_label = HIGHLIGHT_COLOR_LABELS.get(
+                annotation.color, annotation.color
+            )
+            lines.append("")
+            lines.append(f"*Цвет выделения: {color_label}*")
             if annotation.note.strip():
                 lines.append("")
                 lines.append(annotation.note.strip())
