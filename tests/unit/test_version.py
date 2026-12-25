@@ -6,7 +6,7 @@ from pathlib import Path
 import book_analyzer
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED = "1.0.0a2"  # PEP 440: вторая альфа для 1.0 (= 1.0.0-alpha.2)
+EXPECTED = "1.0.0a3"  # PEP 440: третья альфа для 1.0 (= 1.0.0-alpha.3)
 
 
 def _pyproject_version() -> str:
@@ -31,7 +31,7 @@ def test_pyproject_version_matches_package():
 
 
 def _expected_quadruple(version: str) -> tuple[int, int, int, int]:
-    """PEP 440 (1.0.0a2) → Windows-четвёрка (1, 0, 0, 2)."""
+    """PEP 440 (1.0.0a3) → Windows-четвёрка (1, 0, 0, 3)."""
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:a(\d+))?", version)
     assert match is not None, version
     major, minor, patch, alpha = match.groups()
