@@ -22,7 +22,11 @@ a = Analysis(
     [str(SRC / "book_analyzer" / "__main__.py")],
     pathex=[str(SRC)],
     binaries=[],
-    datas=[(str(ROOT / "LICENSE"), ".")],
+    datas=[
+        (str(ROOT / "LICENSE"), "."),
+        # Встроенные шрифты читалки (Literata, PT Serif) + их OFL-тексты.
+        (str(FONTS_DIR), "book_analyzer/assets/fonts"),
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

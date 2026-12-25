@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from book_analyzer.config import DEFAULT_THEMES
 
+THEMES = ["Dark", "Light", "Sepia"]
+
 
 def get_stylesheet(theme_name: str) -> str:
     """Стиль приложения для темы; неизвестная тема откатывается к Dark."""

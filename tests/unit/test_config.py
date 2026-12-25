@@ -11,8 +11,9 @@ def test_defaults_created_on_first_run(tmp_path):
     assert path.exists()
     assert manager.get("keyword") == "глава"
     assert manager.get("current_theme") == "Dark"
-    assert manager.get("font_family") == "Georgia"
+    assert manager.get("font_family") == "Literata"  # встроенная гарнитура
     assert manager.get("font_size") == 14
+    assert manager.get("line_spacing") == 120
     assert manager.get("bookmarks") == {}
 
 
@@ -105,4 +106,9 @@ def test_set_many_updates_and_persists(tmp_path):
     assert reloaded.get("keyword") == "chapter"
     assert reloaded.get("current_theme") == "Sepia"
     assert reloaded.get("font_size") == 18
-    assert reloaded.get("font_family") == "Georgia"  # дефолт не задет
+    assert reloaded.get("font_family") == "Literata"  # дефолт не задет
+
+
+def test_fonts_dir_next_to_config(tmp_path):
+    manager = ConfigManager(tmp_path / "config.json")
+    assert manager.fonts_dir == tmp_path / "fonts"
