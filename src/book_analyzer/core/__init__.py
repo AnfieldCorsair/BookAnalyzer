@@ -43,6 +43,7 @@ from .backup import (
     write_backup_zip,
 )
 from .chapters import (
+    TOC_MODES,
     chapter_groups,
     chapters_containing,
     clamp_chapter_index,
@@ -124,11 +125,13 @@ from .search import (
 )
 from .stats import basic_stats, format_int, format_reading_time
 from .text_io import (
+    EncodingDetection,
     LoadedBook,
     book_id_for_bytes,
     book_id_for_path,
     decode_book_bytes,
     detect_encoding,
+    detect_encoding_detailed,
     read_book,
     read_book_bytes,
     read_book_full,
@@ -152,6 +155,7 @@ __all__ = [
     "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
     "TEXT_SUFFIXES",
+    "TOC_MODES",
     "Annotation",
     "BackupData",
     "BackupError",
@@ -163,6 +167,7 @@ __all__ = [
     "Chapter",
     "DayReadingStats",
     "DialogueBalance",
+    "EncodingDetection",
     "EpubBook",
     "EpubError",
     "ExtractError",
@@ -200,6 +205,7 @@ __all__ = [
     "daily_reading_stats",
     "decode_book_bytes",
     "detect_encoding",
+    "detect_encoding_detailed",
     "dialogue_balance",
     "epub_to_text",
     "export_markdown",

@@ -132,3 +132,36 @@ def test_book_typography_roundtrip_merges(tmp_path):
     assert merged == {"font_size": 20, "line_spacing": 150}
     assert ConfigManager(path).get_book_typography("books/a.txt") == merged
     assert ConfigManager(path).get_book_typography("books/b.txt") is None
+
+
+def test_get_keywords_list_and_legacy_migration(tmp_path):
+    config = ConfigManager(tmp_path / "config.json")
+    assert config.get_keywords() == ["глава"]  # дефолт
+
+    # Legacy-строка через запятую/точку с запятой мигрирует на лету.
+    config.set("keywords", [])
+    config.set("keyword", "глава, часть; книга")
+    assert config.get_keywords() == ["глава", "часть", "книга"]
+
+    # Список важнее legacy-строки; set_keywords пишет оба представления.
+    config.set_keywords(["chapter", "part"])
+    assert config.get_keywords() == ["chapter", "part"]
+    assert config.get("keyword") == "chapter, part"
+
+    config.set_keywords(["", "  "])
+    assert config.get_keywords() == ["глава"]
+
+
+def test_chapter_options_mode_validation(tmp_path):
+    config = ConfigManager(tmp_path / "config.json")
+    config.set_many({"toc_mode": "blank", "toc_regex": "^Глава"})
+    options = config.chapter_options()
+    assert options == {
+        "keyword": ["глава"],
+        "mode": "blank",
+        "pattern": "^Глава",
+    }
+    config.set_many({"toc_mode": "не-режим", "toc_regex": ""})
+    options = config.chapter_options()
+    assert options["mode"] == "auto"
+    assert options["pattern"] is None

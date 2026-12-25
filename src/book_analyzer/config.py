@@ -13,13 +13,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "keyword": "глава",
+    # Разделители глав — список слов (напр. ["глава", "часть"]); legacy-строка
+    # "keyword" через запятую мигрируется в get_keywords() на лету.
+    "keywords": ["глава"],
+    "keyword": "глава",  # зеркало списка для совместимости со старыми конфигами
+    "toc_mode": "auto",
+    "toc_regex": "",
     "current_theme": "Dark",
     # Встроенная гарнитура (assets/fonts, OFL): одинаковый вид на всех ОС.
     "font_family": "Literata",
@@ -182,6 +188,50 @@ class ConfigManager:
 
     def get(self, key: str) -> Any:
         return self.config.get(key)
+
+    def get_keywords(self) -> list[str]:
+        """Ключевые слова-разделители глав как список (настройка ``keywords``).
+
+        Совместимость: если списка ещё нет, legacy-строка ``keyword``
+        ("глава, часть") разбивается по запятой/точке с запятой; пустой
+        результат откатывается к ["глава"].
+        """
+        raw = self.config.get("keywords")
+        if isinstance(raw, list):
+            words = [str(part).strip() for part in raw if str(part).strip()]
+            if words:
+                return words
+        legacy = self.config.get("keyword")
+        if isinstance(legacy, str):
+            words = [
+                part.strip()
+                for part in re.split(r"[,;]", legacy)
+                if part.strip()
+            ]
+            if words:
+                return words
+        return ["глава"]
+
+    def set_keywords(self, words) -> None:
+        """Сохранить ключевые слова списком (+ legacy-строка для совместимости)."""
+        cleaned = [str(part).strip() for part in words if str(part).strip()]
+        if not cleaned:
+            cleaned = ["глава"]
+        self.set_many(
+            {"keywords": cleaned, "keyword": ", ".join(cleaned)}
+        )
+
+    def chapter_options(self) -> dict[str, Any]:
+        """Опции разбиения на главы для ``core.split_chapters`` одним вызовом."""
+        mode = str(self.config.get("toc_mode") or "auto")
+        if mode not in ("auto", "markers", "blank", "regex"):
+            mode = "auto"
+        pattern = str(self.config.get("toc_regex") or "") or None
+        return {
+            "keyword": self.get_keywords(),
+            "mode": mode,
+            "pattern": pattern,
+        }
 
     def set(self, key: str, value: Any) -> None:
         self.config[key] = value

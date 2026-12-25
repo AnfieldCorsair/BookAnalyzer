@@ -423,11 +423,14 @@ class MainWindow(QMainWindow):
         self._refresh_bookmark_button()
         if filepath:
             self.statusBar().showMessage(f"Загружено: {Path(filepath).name}")
-            keyword = str(self._config.get("keyword") or "глава")
+            chapter_options = self._config.chapter_options()
+            keyword = chapter_options["keyword"]
+            toc_mode = chapter_options["mode"]
+            toc_pattern = chapter_options["pattern"]
             chapters_count = (
                 len(self._book_chapters)
                 if self._book_chapters
-                else len(split_chapters(text, keyword))
+                else len(split_chapters(text, keyword, mode=toc_mode, pattern=toc_pattern))
             )
             if record_recent:
                 self._record_recent_book(
@@ -512,7 +515,10 @@ class MainWindow(QMainWindow):
         recent = self._config.get("recent_books")
         if not isinstance(recent, list):
             return 0
-        keyword = str(self._config.get("keyword") or "глава")
+        chapter_options = self._config.chapter_options()
+        keyword = chapter_options["keyword"]
+        toc_mode = chapter_options["mode"]
+        toc_pattern = chapter_options["pattern"]
         base = datetime.now(timezone.utc)
         seeded = 0
         changed = False
@@ -532,7 +538,7 @@ class MainWindow(QMainWindow):
             chapters_count = (
                 len(loaded.chapters)
                 if loaded.chapters
-                else len(split_chapters(loaded.text, keyword))
+                else len(split_chapters(loaded.text, keyword, mode=toc_mode, pattern=toc_pattern))
             )
             record = build_record(
                 book_id=loaded.book_id,
@@ -959,7 +965,10 @@ class MainWindow(QMainWindow):
         """
         folder_path = Path(folder)
         files = iter_book_files(folder_path)
-        keyword = str(self._config.get("keyword") or "глава")
+        chapter_options = self._config.chapter_options()
+        keyword = chapter_options["keyword"]
+        toc_mode = chapter_options["mode"]
+        toc_pattern = chapter_options["pattern"]
         base_collection = (
             folder_path.name if collection is None else collection.strip()
         )
@@ -1005,7 +1014,7 @@ class MainWindow(QMainWindow):
             chapters_count = (
                 len(loaded.chapters)
                 if loaded.chapters
-                else len(split_chapters(loaded.text, keyword))
+                else len(split_chapters(loaded.text, keyword, mode=toc_mode, pattern=toc_pattern))
             )
             record = build_record(
                 book_id=loaded.book_id,
@@ -1681,7 +1690,9 @@ class MainWindow(QMainWindow):
             self._filepath,
             len(self._text),
             fingerprint,
-            str(self._config.get("keyword") or ""),
+            tuple(self._config.get_keywords()),
+            str(self._config.get("toc_mode") or "auto"),
+            str(self._config.get("toc_regex") or ""),
             ANALYSIS_ALGORITHM_VERSION,
         )
 

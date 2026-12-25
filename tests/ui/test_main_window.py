@@ -164,3 +164,22 @@ def test_analytics_is_stack_page_with_back(qtbot, loaded_window):
 
     analytics.back_button.click()
     assert loaded_window.on_home_page is True
+
+
+def test_settings_saves_keywords_list_and_toc_mode(qtbot, loaded_window, config, monkeypatch):
+    from book_analyzer.ui.settings_dialog import SettingsDialog
+
+    dialog = SettingsDialog(config, loaded_window)
+    qtbot.addWidget(dialog)
+    dialog.keyword_edit.setText("глава, часть")
+    dialog.toc_mode_combo.setCurrentIndex(dialog.toc_mode_combo.findData("regex"))
+    dialog.toc_regex_edit.setText(r"^Глава\s+\d+\s*$")
+    monkeypatch.setattr(SettingsDialog, "accept", lambda self: None)
+    dialog.save_and_apply()
+
+    assert config.get_keywords() == ["глава", "часть"]
+    assert config.get("keywords") == ["глава", "часть"]
+    assert config.get("toc_mode") == "regex"
+    options = config.chapter_options()
+    assert options["mode"] == "regex"
+    assert options["pattern"] == r"^Глава\s+\d+\s*$"

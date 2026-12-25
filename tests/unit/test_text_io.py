@@ -109,3 +109,83 @@ def test_book_id_for_missing_path_is_empty(tmp_path):
     from book_analyzer.core import book_id_for_path
 
     assert book_id_for_path(tmp_path / "nope.txt") == ""
+
+
+# --- #19: языки uk/be/bg/sr, порог уверенности, запас UTF-16 ------------------
+
+_UKRAINIAN = (
+    "Він сказав, що не прийде, і вона залишилася одна. Ми були в той час "
+    "у річки, і він дивився на воду, як думав про щось своє. Це було давно, "
+    "але він пам'ятав все, як учора. Глава 2. Наступного дня він прийшов "
+    "знову, і вона вже чекала його біля річки, а людина чекала там весь час."
+)
+_BELARUSIAN = (
+    "Ён сказаў, што не прыйдзе, і яна засталася адна. Мы былі ў той час "
+    "у ракі, і ён глядзеў на ваду, як думаў пра нешта сваё. Гэта было даўно, "
+    "але ён памятаў усё, як учора. Глава 2. На наступны дзень ён прыйшоў "
+    "зноў, і яна ўжо чакала яго каля ракі ўвесь час."
+)
+_BULGARIAN = (
+    "Той каза, че няма да дойде, и тя остана сама. Ние бяхме тогава при "
+    "реката и той гледаше водата, като мислеше за нещо свое. Това беше "
+    "отдавна, но той помнеше всичко, като вчера. Глава 2. На следващия ден "
+    "той дойде отново и тя вече го чакаше при реката през цялото време."
+)
+_SERBIAN = (
+    "Он је рекао да неће доћи и она је остала сама. Ми смо били тада код "
+    "реке и он је гледао воду као да је мислио о нечему свом. То је било "
+    "давно, али он је памтио све као јуче. Глава 2. Следећег дана он је "
+    "дошао поново и она га је већ чекала код реке."
+)
+
+
+def test_detect_ukrainian_belarusian_bulgarian_serbian():
+    from book_analyzer.core import detect_encoding_detailed
+
+    for language, text in (
+        ("uk", _UKRAINIAN),
+        ("be", _BELARUSIAN),
+        ("bg", _BULGARIAN),
+        ("sr", _SERBIAN),
+    ):
+        for encoding in ("cp1251", "utf-8"):
+            result = detect_encoding_detailed(text.encode(encoding))
+            assert result.encoding == encoding, (language, encoding, result)
+            assert result.language == language, (language, encoding, result)
+            assert result.confidence > 0.5
+
+
+def test_detect_fallback_below_confidence_threshold():
+    from book_analyzer.core import detect_encoding_detailed
+
+    # Латиница без прозы на славянских языках: скоринг пуст → явный fallback.
+    latin = detect_encoding_detailed(
+        b"Hello world, this is a plain English text without any structure."
+    )
+    assert latin.encoding == "utf-8"
+    assert latin.confidence == 0.0
+
+    # Невалидный UTF-8 и пустой скоринг → legacy-fallback cp1251.
+    broken = detect_encoding_detailed(b"\x80\x81\x82 abc")
+    assert broken.encoding == "cp1251"
+    assert broken.confidence == 0.0
+
+
+def test_detect_utf16_short_book_scored_over_whole_file():
+    from book_analyzer.core import detect_encoding, detect_encoding_detailed
+
+    # Короткая книга целиком в образце: UTF-16LE без BOM распознаётся.
+    short = "Глава 1\nОн сказал, что не придёт, и она ушла к реке."
+    raw_le = short.encode("utf-16-le")
+    assert detect_encoding(raw_le) == "utf-16-le"
+    assert detect_encoding_detailed(raw_le).confidence > 0.8
+    assert detect_encoding(short.encode("utf-16-be")) == "utf-16-be"
+
+
+def test_detect_utf16_needs_margin_over_utf8():
+    from book_analyzer.core import detect_encoding
+
+    # Английский UTF-16LE без BOM: как UTF-8 байты валидны, а скоринг
+    # славянской прозы у UTF-16 не набирается — запаса нет, остаётся UTF-8.
+    english = "Hello world. This is a story about a river and a house by the water."
+    assert detect_encoding(english.encode("utf-16-le")) == "utf-8"

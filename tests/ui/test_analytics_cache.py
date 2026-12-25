@@ -8,15 +8,18 @@ from book_analyzer.ui.main_window import MAX_CACHED_ANALYTICS
 
 def test_analytics_cache_key_includes_keyword_and_algorithm(loaded_window, config):
     key = loaded_window._analytics_book_key()
-    assert key[-2:] == (
-        str(config.get("keyword") or ""),
+    # #19: ключ несёт tuple(keywords) + режим/шаблон оглавления + версию алгоритма.
+    assert key[-4:] == (
+        tuple(config.get_keywords()),
+        str(config.get("toc_mode") or "auto"),
+        str(config.get("toc_regex") or ""),
         ANALYSIS_ALGORITHM_VERSION,
     )
 
     before = loaded_window._analytics_book_key()
-    config.set("keyword", "часть")
+    config.set_keywords(["часть"])
     after = loaded_window._analytics_book_key()
-    assert before != after  # смена keyword обязана инвалидировать кэш
+    assert before != after  # смена keywords обязана инвалидировать кэш
 
 
 def test_analytics_cache_evicts_least_recently_used(qtbot, loaded_window):

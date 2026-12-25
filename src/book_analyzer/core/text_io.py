@@ -13,6 +13,7 @@ from .fb2 import Fb2Error, fb2_to_text, is_fb2_bytes, parse_fb2
 from .models import Chapter
 
 __all__ = [
+    "EncodingDetection",
     "EpubError",
     "Fb2Error",
     "LoadedBook",
@@ -20,6 +21,7 @@ __all__ = [
     "book_id_for_path",
     "decode_book_bytes",
     "detect_encoding",
+    "detect_encoding_detailed",
     "read_book",
     "read_book_bytes",
     "read_book_full",
@@ -96,72 +98,188 @@ def book_id_for_path(path: str | Path) -> str:
     return book_id
 
 
-# Частотные русские слова для эвристики legacy-кодировок: правильно
-# декодированный текст прозы буквально напичкан ими, неверно — почти нет.
-_RUSSIAN_COMMON_WORDS = (
-    " в ", " не ", " что ", " он ", " на ", " с ", " к ", " у ", " о ",
-    " и ", " а ", " но ", " да ", " то ", " как ", " его ", " она ",
-    " они ", " мы ", " вы ", " это ", " все ", " так ", " же ", " если ",
-    " когда ", " уже ", " еще ", " был ", " была ", " были ", " быть ",
-    " весь ", " два ", " три ", " раз ", " при ", " под ", " над ",
-    " для ", " между ", " через ", " после ", " перед ", " около ",
-    " сказал ", " сказала ", " спросил ", " ответил ", " главу ",
-    " главы ", " глава ", " книга ", " время ", " день ", " человек ",
-)
+# Частотные слова славянских языков для эвристики legacy-кодировок:
+# правильно декодированный текст прозы буквально напичкан ими, неверно —
+# почти нет. Языки: ru/uk/be/bg/sr (кириллические книги legacy-архивов).
+_LANGUAGE_COMMON_WORDS: dict[str, tuple[str, ...]] = {
+    "ru": (
+        " в ", " не ", " что ", " он ", " на ", " с ", " к ", " у ", " о ",
+        " и ", " а ", " но ", " да ", " то ", " как ", " его ", " она ",
+        " они ", " мы ", " вы ", " это ", " все ", " так ", " же ", " если ",
+        " когда ", " уже ", " еще ", " был ", " была ", " были ", " быть ",
+        " весь ", " два ", " три ", " раз ", " при ", " под ", " над ",
+        " для ", " между ", " через ", " после ", " перед ", " около ",
+        " сказал ", " сказала ", " спросил ", " ответил ", " главу ",
+        " главы ", " глава ", " книга ", " время ", " день ", " человек ",
+    ),
+    "uk": (
+        " в ", " не ", " що ", " він ", " на ", " з ", " до ", " у ", " про ",
+        " і ", " а ", " але ", " так ", " це ", " всі ", " коли ", " вже ",
+        " був ", " була ", " були ", " бути ", " весь ", " два ", " три ",
+        " раз ", " при ", " під ", " над ", " для ", " між ", " через ",
+        " після ", " перед ", " біля ", " сказав ", " запитав ", " відповів ",
+        " глава ", " книги ", " книга ", " час ", " день ", " людина ",
+        " ще ", " його ", " вона ", " вони ", " ми ", " ви ",
+    ),
+    "be": (
+        " у ", " не ", " што ", " ён ", " на ", " з ", " да ", " пра ", " і ",
+        " а ", " але ", " так ", " гэта ", " усе ", " калі ", " ужо ",
+        " быў ", " была ", " былі ", " быць ", " увесь ", " два ", " тры ",
+        " раз ", " пры ", " пад ", " над ", " для ", " між ", " праз ",
+        " пасля ", " перад ", " каля ", " сказаў ", " спытаў ", " адказаў ",
+        " глава ", " кнігі ", " кніга ", " час ", " дзень ", " чалавек ",
+        " яшчэ ", " яго ", " яна ", " яны ", " мы ", " вы ",
+    ),
+    "bg": (
+        " в ", " не ", " че ", " той ", " на ", " с ", " към ", " у ", " за ",
+        " и ", " а ", " но ", " да ", " то ", " как ", " е ", " се ", " от ",
+        " до ", " при ", " под ", " над ", " за ", " между ", " през ",
+        " след ", " преди ", " около ", " каза ", " попита ", " отговори ",
+        " глава ", " книга ", " време ", " ден ", " човек ", " още ",
+        " беше ", " бяха ", " бъде ", " целият ", " два ", " три ", " пъти ",
+        " това ", " всички ", " така ", " вече ", " когато ", " ако ",
+        " той ", " тя ", " те ", " ние ", " вие ",
+    ),
+    "sr": (
+        " у ", " не ", " што ", " он ", " на ", " са ", " ка ", " о ", " и ",
+        " а ", " али ", " да ", " то ", " како ", " је ", " се ", " од ",
+        " до ", " при ", " под ", " над ", " за ", " између ", " кроз ",
+        " после ", " пре ", " око ", " рекао ", " питао ", " одговорио ",
+        " глава ", " књига ", " време ", " дан ", " човек ", " још ",
+        " био ", " била ", " били ", " бити ", " цео ", " два ", " три ",
+        " пута ", " ово ", " сви ", " тако ", " већ ", " када ", " ако ",
+        " она ", " они ", " ми ", " ви ", " његов ",
+    ),
+}
+# Буквы, характерные для языка (учитываются вдобавок к словам).
+_LANGUAGE_DISTINCTIVE: dict[str, str] = {
+    "ru": "ыэёъ",
+    "uk": "іїєґ",
+    "be": "іў",
+    "bg": "ъ",
+    "sr": "ђћџјљњ",
+}
 _LEGACY_ENCODINGS = ("cp1251", "koi8-r", "cp866")
 _ENCODING_SAMPLE_SIZE = 32_768
+# Порог уверенности детектора: ниже — явный fallback (utf-8 при строгой
+# валидности, иначе cp1251), а не «кто набрал хоть что-то». Единица счёта —
+# частотное слово (=10 очков), порог ~3 слова прозы на образец.
+_ENCODING_MIN_SCORE = 30
+# UTF-16 без BOM обязан обойти UTF-8 с запасом: кириллический UTF-16LE
+# формально валиден как UTF-8, но настоящий UTF-16 набирает кратно больше.
+_UTF16_OVER_UTF8_MARGIN = 2.0
 
 
-def _encoding_score(sample: str) -> int:
-    """Очки правдоподобности русской прозы: частотные слова + доля кириллицы."""
+@dataclass(frozen=True)
+class EncodingDetection:
+    """Итог автоопределения: кодировка, язык образца, уверенность 0..1.
+
+    ``confidence`` — доля лучшего счёта против ближайшего соперника
+    (``best / (best + runner_up)``); 0.0 — сработал явный пороговый
+    fallback, прозовых доказательств не нашлось.
+    """
+
+    encoding: str
+    language: str = ""
+    confidence: float = 0.0
+    best_score: int = 0
+    runner_up_score: int = 0
+
+
+def _encoding_score(sample: str, language: str = "ru") -> int:
+    """Очки правдоподобности прозы языка: частотные слова ×10 + доля кириллицы + характерные буквы."""
     lowered = f" {sample.lower()} "
-    score = sum(lowered.count(word) for word in _RUSSIAN_COMMON_WORDS)
+    score = 10 * sum(
+        lowered.count(word) for word in _LANGUAGE_COMMON_WORDS[language]
+    )
     letters = sum(1 for ch in sample if ch.isalpha())
     cyrillic = sum(1 for ch in sample if "\u0400" <= ch <= "\u04ff")
     if letters and cyrillic / letters > 0.5:
         score += 5
+    distinctive = _LANGUAGE_DISTINCTIVE[language]
+    lowered_core = sample.lower()
+    # Бонус характерных букв ограничен: это тай-брейк между языками, а не
+    # доминанта — иначе модзибаке (UTF-8, прочитанный как CP1251) набирал
+    # бы очки за «ъ» из байтов продолжения больше, чем верный текст.
+    score += min(10, sum(lowered_core.count(ch) for ch in distinctive))
     return score
 
 
-def detect_encoding(data: bytes) -> str:
-    """Определить кодировку текстовых байтов книги.
+def _best_language_score(text: str) -> tuple[int, str]:
+    """Лучший (счёт, язык) по всем языковым образцам декодированного текста."""
+    best_score, best_lang = -1, "ru"
+    for language in _LANGUAGE_COMMON_WORDS:
+        score = _encoding_score(text, language)
+        if score > best_score:
+            best_score, best_lang = score, language
+    return best_score, best_lang
 
-    Порядок эвристик: BOM (UTF-8/16/32) → строгий UTF-8 → выбор из
-    CP1251 / KOI8-R / CP866 / UTF-16LE / UTF-16BE по образцу прозы
-    (``_encoding_score``). При равенстве
-    очков побеждает CP1251 — прежнее поведение fallback'а. Русские .txt с
-    Флибусты и из старых архивов чаще всего KOI8-R или CP866, и до
-    автоопределения читались кракозябрами CP1251.
+
+def detect_encoding_detailed(data: bytes) -> EncodingDetection:
+    """Определить кодировку текстовых байтов книги с уверенностью и языком.
+
+    Порядок эвристик: BOM (UTF-8/16/32) → соревнование кандидатов
+    (строгий UTF-8 / CP1251 / KOI8-R / CP866 / UTF-16LE / UTF-16BE)
+    скорингом прозы по образцам ru/uk/be/bg/sr → при счёте победителя
+    ниже порога явный fallback (UTF-8, если байты валидны как UTF-8,
+    иначе CP1251). UTF-16 без BOM должен обойти UTF-8 с запасом
+    ``_UTF16_OVER_UTF8_MARGIN``. Короткие книги (≤ образца) скорингуются
+    целиком, длинные — по первым ``_ENCODING_SAMPLE_SIZE`` байтам.
     """
+    bom_encoding = None
     if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        return "utf-32"
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return "utf-16"
-    if data.startswith(b"\xef\xbb\xbf"):
-        return "utf-8-sig"
-    # Все кандидаты соревнуются скорингом прозы. UTF-8 в гонке только
-    # если проходит строгую проверку целиком; но и тогда может проиграть
-    # UTF-16 без BOM: байты кириллического UTF-16LE все < 0x80 и формально
-    # валидны как UTF-8 (текст из управляющих символов и латиницы), зато
-    # скоринг настоящего UTF-16 набирает десятки очков за частотные слова.
-    candidates: list[str] = []
+        bom_encoding = "utf-32"
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        bom_encoding = "utf-16"
+    elif data.startswith(b"\xef\xbb\xbf"):
+        bom_encoding = "utf-8-sig"
+    sample = data[:_ENCODING_SAMPLE_SIZE]  # короткая книга — целиком
+    even_sample = sample[: len(sample) // 2 * 2]
+    if bom_encoding is not None:
+        text = data.decode(bom_encoding, errors="replace")
+        score, language = _best_language_score(text)
+        return EncodingDetection(bom_encoding, language, 1.0, score, 0)
+
+    utf8_valid = True
     try:
         data.decode("utf-8")
-        candidates.append("utf-8")
     except UnicodeDecodeError:
-        pass
-    candidates.extend(_LEGACY_ENCODINGS)
-    candidates.extend(("utf-16-le", "utf-16-be"))
-    sample = data[:_ENCODING_SAMPLE_SIZE]
-    even_sample = sample[: len(sample) // 2 * 2]
-    best = candidates[0]
-    best_score = -1
+        utf8_valid = False
+    candidates: list[str] = (["utf-8"] if utf8_valid else []) + list(
+        _LEGACY_ENCODINGS
+    ) + ["utf-16-le", "utf-16-be"]
+    scored: list[tuple[int, str, str]] = []  # (счёт, кодировка, язык)
     for encoding in candidates:
         chunk = even_sample if encoding.startswith("utf-16") else sample
-        score = _encoding_score(chunk.decode(encoding, errors="replace"))
-        if score > best_score:  # равенство очков — ранний кандидат (utf-8/cp1251)
-            best, best_score = encoding, score
-    return best
+        text = chunk.decode(encoding, errors="replace")
+        score, language = _best_language_score(text)
+        scored.append((score, encoding, language))
+    # Победитель — максимум счёта; равенство очков — ранний кандидат.
+    order = {name: index for index, name in enumerate(candidates)}
+    ranked = sorted(scored, key=lambda item: (-item[0], order[item[1]]))
+    best_score, best_encoding, best_language = ranked[0]
+    runner_up = ranked[1][0] if len(ranked) > 1 else 0
+
+    if best_encoding.startswith("utf-16") and utf8_valid:
+        utf8_score = next(score for score, name, _ in scored if name == "utf-8")
+        if best_score < utf8_score * _UTF16_OVER_UTF8_MARGIN:
+            return EncodingDetection(
+                "utf-8", best_language, 0.0, utf8_score, best_score
+            )
+
+    if best_score < _ENCODING_MIN_SCORE:
+        fallback = "utf-8" if utf8_valid else "cp1251"
+        return EncodingDetection(fallback, best_language, 0.0, best_score, runner_up)
+
+    confidence = best_score / (best_score + runner_up) if best_score else 0.0
+    return EncodingDetection(
+        best_encoding, best_language, confidence, best_score, runner_up
+    )
+
+
+def detect_encoding(data: bytes) -> str:
+    """Определить кодировку текстовых байтов книги (см. ``detect_encoding_detailed``)."""
+    return detect_encoding_detailed(data).encoding
 
 
 def decode_book_bytes(data: bytes) -> str:

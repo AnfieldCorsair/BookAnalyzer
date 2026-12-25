@@ -223,16 +223,18 @@ class ReaderWindow(QWidget):
         self._filepath = filepath
         self._reading_store = reading_store
         self._full_text = text
-        self._keyword = str(config.get("keyword") or "глава")
-        # EPUB приносит главы готовыми (по spine); .txt режется по keyword.
+        self._chapter_options = config.chapter_options()
+        # EPUB приносит главы готовыми (по spine); .txt режется по настройкам оглавления.
         self._chapters: list[Chapter] = (
             list(chapters)
             if chapters
             else split_chapters(
                 text,
-                self._keyword,
+                self._chapter_options["keyword"],
                 intro_title="Вступление / Без названия",
                 empty_title="Весь текст / Без глав",
+                mode=self._chapter_options["mode"],
+                pattern=self._chapter_options["pattern"],
             )
         )
         # Устойчивые идентификаторы: книга — хэш содержимого, главы —

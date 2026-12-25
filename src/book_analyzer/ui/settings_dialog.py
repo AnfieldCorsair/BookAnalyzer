@@ -67,13 +67,39 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         layout.addLayout(form)
 
-        self.keyword_edit = QLineEdit(str(config.get("keyword") or ""))
+        self.keyword_edit = QLineEdit(", ".join(config.get_keywords()))
         self.keyword_edit.setObjectName("keywordEdit")
         self.keyword_edit.setToolTip(
-            "Одно слово или несколько через запятую: «глава, часть».\n"
+            "Одно слово или несколько через запятую: «глава, часть» (хранится списком).\n"
             "После слова допускаются номер, числительное («Глава первая») или римская цифра."
         )
         form.addRow("Разделитель глав:", self.keyword_edit)
+
+        self.toc_mode_combo = QComboBox()
+        self.toc_mode_combo.setObjectName("tocModeCombo")
+        self.toc_mode_combo.setToolTip(
+            "Как искать заголовки глав в .txt: авто-эвристика, только строки-маркеры, "
+            "короткие строки между пустыми или регулярное выражение ниже."
+        )
+        for caption, mode in (
+            ("Авто (маркеры с номером)", "auto"),
+            ("Только строки-маркеры", "markers"),
+            ("Строки между пустыми", "blank"),
+            ("Регулярное выражение", "regex"),
+        ):
+            self.toc_mode_combo.addItem(caption, mode)
+        current_mode = str(config.get("toc_mode") or "auto")
+        mode_index = self.toc_mode_combo.findData(current_mode)
+        self.toc_mode_combo.setCurrentIndex(max(mode_index, 0))
+        form.addRow("Режим оглавления:", self.toc_mode_combo)
+
+        self.toc_regex_edit = QLineEdit(str(config.get("toc_regex") or ""))
+        self.toc_regex_edit.setObjectName("tocRegexEdit")
+        self.toc_regex_edit.setToolTip(
+            r"Шаблон строки заголовка для режима «Регулярное выражение», например: ^Глава\s+\d+\s*$"
+        )
+        self.toc_regex_edit.setPlaceholderText("^Глава\\s+\\d+\\s*$")
+        form.addRow("Regex заголовков:", self.toc_regex_edit)
 
         theme_row = QWidget()
         theme_layout = QHBoxLayout(theme_row)
@@ -170,12 +196,17 @@ class SettingsDialog(QDialog):
         Пустой разделитель глав не затирает прежний: с пустым keyword
         разбиение на главы деградирует до бессмысленного шаблона.
         """
-        keyword = self.keyword_edit.text().strip() or str(
-            self._config.get("keyword") or "глава"
-        )
+        keywords = [
+            part.strip()
+            for part in self.keyword_edit.text().replace(";", ",").split(",")
+            if part.strip()
+        ] or self._config.get_keywords()
         self._config.set_many(
             {
-                "keyword": keyword,
+                "keywords": keywords,
+                "keyword": ", ".join(keywords),
+                "toc_mode": str(self.toc_mode_combo.currentData() or "auto"),
+                "toc_regex": self.toc_regex_edit.text().strip(),
                 "current_theme": self.selected_theme(),
                 "font_family": self.font_combo.currentText(),
                 "font_size": self.font_size_spin.value(),

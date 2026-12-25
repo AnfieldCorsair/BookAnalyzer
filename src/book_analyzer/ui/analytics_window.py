@@ -122,10 +122,19 @@ class AnalyticsWindow(QWidget):
         super().__init__(parent)
         self._config = config
         self._text = text
-        keyword = str(config.get("keyword") or "глава")
+        options = config.chapter_options()
         # EPUB приносит главы готовыми (по spine) — как в читалке;
-        # .txt по-прежнему режется по keyword из текста.
-        raw_chapters = list(chapters) if chapters else split_chapters(text, keyword)
+        # .txt по-прежнему режется по настройкам оглавления из текста.
+        raw_chapters = (
+            list(chapters)
+            if chapters
+            else split_chapters(
+                text,
+                options["keyword"],
+                mode=options["mode"],
+                pattern=options["pattern"],
+            )
+        )
         self._chapters: list[Chapter] = group_micro_chapters(raw_chapters)
         self._loaded_tabs: set[int] = set()
 
