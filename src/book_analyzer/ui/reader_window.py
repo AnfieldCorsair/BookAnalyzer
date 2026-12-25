@@ -27,6 +27,7 @@ from PySide6.QtGui import (
     QTextCursor,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -53,17 +54,30 @@ from book_analyzer.core import (
     HIGHLIGHT_COLORS,
     MAX_QUOTE_LENGTH,
     Annotation,
+    BookSearchHit,
     Chapter,
     book_id_for_path,
+    chapter_spans,
     chapters_containing,
     create_anchor,
     export_markdown,
     format_reading_time,
     resolve_anchor,
+    search_in_book,
     split_chapters,
 )
 from book_analyzer.ui.fonts import ensure_fonts_registered, font_families
 from book_analyzer.ui.theme import THEMES, get_stylesheet
+
+
+def _plural_ru(count: int, forms: tuple[str, str, str]) -> str:
+    """Русская plural-форма: forms = (1, 2–4, 5+), напр. («совпадение», …)."""
+    if count % 10 == 1 and count % 100 != 11:
+        return forms[0]
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return forms[1]
+    return forms[2]
+
 
 # Цвета выделений по ключам доменной модели (core.annotations).
 ANNOTATION_QCOLORS = {
@@ -201,6 +215,8 @@ class ReaderWindow(QWidget):
         self._loading = False
         self._typography_syncing = False
         self._highlight_selections: list[QTextEdit.ExtraSelection] = []
+        self._search_hits: list[BookSearchHit] = []
+        self._search_spans: list[tuple[int, int]] | None = None
         self._reading_mode = (
             "continuous" if str(config.get("reading_mode") or "") == "continuous" else "chapters"
         )
@@ -280,6 +296,14 @@ class ReaderWindow(QWidget):
         self.search_global_button.setObjectName("searchGlobalButton")
         self.search_global_button.clicked.connect(self._search_global_clicked)
         toolbar.addWidget(self.search_global_button)
+        self.search_case_box = QCheckBox("Регистр")
+        self.search_case_box.setObjectName("searchCaseBox")
+        self.search_case_box.setToolTip("Учитывать регистр букв при поиске везде")
+        toolbar.addWidget(self.search_case_box)
+        self.search_whole_word_box = QCheckBox("Целиком")
+        self.search_whole_word_box.setObjectName("searchWholeWordBox")
+        self.search_whole_word_box.setToolTip("Совпадение только целым словом")
+        toolbar.addWidget(self.search_whole_word_box)
         toolbar.addStretch()
         self.continuous_mode_button = QPushButton("Лента")
         self.continuous_mode_button.setObjectName("continuousModeButton")
@@ -315,6 +339,32 @@ class ReaderWindow(QWidget):
         self.typography_panel.setVisible(False)
         self.typography_button.toggled.connect(self.typography_panel.setVisible)
         right_layout.addWidget(self.typography_panel)
+
+        # Панель глубокого поиска по всей книге (кнопка «Везде»): совпадения
+        # сгруппированы по главам, клик прыгает к точному месту.
+        self.search_results_panel = QWidget()
+        self.search_results_panel.setObjectName("searchResultsPanel")
+        search_panel_layout = QVBoxLayout(self.search_results_panel)
+        search_panel_layout.setContentsMargins(0, 0, 0, 0)
+        search_header = QHBoxLayout()
+        self.search_summary_label = QLabel()
+        self.search_summary_label.setObjectName("searchSummaryLabel")
+        search_header.addWidget(self.search_summary_label)
+        search_header.addStretch()
+        self.search_close_button = QPushButton("Скрыть")
+        self.search_close_button.setObjectName("searchCloseButton")
+        self.search_close_button.clicked.connect(
+            lambda: self.search_results_panel.setVisible(False)
+        )
+        search_header.addWidget(self.search_close_button)
+        search_panel_layout.addLayout(search_header)
+        self.search_results_list = QListWidget()
+        self.search_results_list.setObjectName("searchResultsList")
+        self.search_results_list.setMaximumHeight(190)
+        self.search_results_list.itemClicked.connect(self._on_search_result_clicked)
+        search_panel_layout.addWidget(self.search_results_list)
+        self.search_results_panel.setVisible(False)
+        right_layout.addWidget(self.search_results_panel)
 
         self.text_area = QTextEdit()
         self.text_area.setObjectName("readerText")
@@ -1427,12 +1477,164 @@ class ReaderWindow(QWidget):
         return chapters_containing(self._chapters, query.strip())
 
     def _search_global_clicked(self) -> None:
-        query = self.search_edit.text().strip()
-        if not query:
-            return
-        matches = self.find_chapters(query)
-        msg = "\n".join(f"• {title}" for title in matches) or "Ничего не найдено"
-        QMessageBox.information(self, "Результаты поиска", msg)
+        hits = self.run_global_search()
+        if hits:
+            self.jump_to_search_hit(hits[0])
+
+    def run_global_search(
+        self,
+        query: str | None = None,
+        *,
+        whole_word: bool | None = None,
+        case_sensitive: bool | None = None,
+    ) -> list[BookSearchHit]:
+        """Глубокий поиск по всей книге: совпадения с контекстом в панель по главам."""
+        text_query = self.search_edit.text().strip() if query is None else query.strip()
+        self._search_hits = []
+        self._search_spans = None
+        self.search_results_list.clear()
+        if not text_query:
+            self.search_summary_label.setText("")
+            self.search_results_panel.setVisible(False)
+            return []
+        hits = search_in_book(
+            self._full_text,
+            self._chapters,
+            text_query,
+            case_sensitive=(
+                self.search_case_box.isChecked()
+                if case_sensitive is None
+                else case_sensitive
+            ),
+            whole_word=(
+                self.search_whole_word_box.isChecked()
+                if whole_word is None
+                else whole_word
+            ),
+        )
+        self._search_hits = hits
+        self._search_spans = chapter_spans(self._full_text, self._chapters)
+        self._populate_search_results(hits, text_query)
+        self.search_results_panel.setVisible(True)
+        return hits
+
+    def apply_search_query(
+        self, query: str, *, whole_word: bool = False
+    ) -> list[BookSearchHit]:
+        """Найти запрос по всей книге и прыгнуть к первому совпадению (из аналитики)."""
+        self.search_edit.setText(query)
+        hits = self.run_global_search(whole_word=whole_word, case_sensitive=False)
+        if hits:
+            self.jump_to_search_hit(hits[0])
+        return hits
+
+    def _populate_search_results(
+        self, hits: list[BookSearchHit], query: str
+    ) -> None:
+        groups: dict[int | None, list[BookSearchHit]] = {}
+        order: list[int | None] = []
+        for hit in hits:
+            if hit.chapter_index not in groups:
+                groups[hit.chapter_index] = []
+                order.append(hit.chapter_index)
+            groups[hit.chapter_index].append(hit)
+        for index in order:
+            group = groups[index]
+            if index is not None and 0 <= index < len(self._chapters):
+                title = self._chapters[index].title or "Без названия"
+            else:
+                title = "(до первой главы)"
+            header = QListWidgetItem(
+                f"{title} — {len(group)} "
+                f"{_plural_ru(len(group), ('совпадение', 'совпадения', 'совпадений'))}"
+            )
+            header.setData(Qt.ItemDataRole.UserRole, None)
+            header_font = QFont()
+            header_font.setBold(True)
+            header.setFont(header_font)
+            self.search_results_list.addItem(header)
+            for hit in group:
+                snippet = hit.snippet
+                if len(snippet) > 150:
+                    snippet = snippet[:150] + "…"
+                item = QListWidgetItem(snippet)
+                item.setData(Qt.ItemDataRole.UserRole, hit)
+                self.search_results_list.addItem(item)
+        if hits:
+            chapter_count = len(order)
+            self.search_summary_label.setText(
+                f"«{query}»: {len(hits)} "
+                f"{_plural_ru(len(hits), ('совпадение', 'совпадения', 'совпадений'))} "
+                f"в {chapter_count} "
+                f"{_plural_ru(chapter_count, ('главе', 'главах', 'главах'))}"
+            )
+        else:
+            self.search_summary_label.setText(f"«{query}»: ничего не найдено")
+
+    def _on_search_result_clicked(self, item: QListWidgetItem) -> None:
+        hit = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(hit, BookSearchHit):
+            self.jump_to_search_hit(hit)
+
+    def _hit_chapter_index(self, hit: BookSearchHit) -> int | None:
+        """Глава совпадения; попадание в заголовок/разделитель относится к следующей."""
+        if self._search_spans is None or hit.chapter_index is None:
+            return None
+        index = hit.chapter_index
+        if not 0 <= index < len(self._search_spans):
+            return None
+        rel = hit.offset - self._search_spans[index][0]
+        if rel > len(self._chapters[index].content) and index + 1 < len(
+            self._search_spans
+        ):
+            index += 1
+        return index
+
+    def _hit_document_position(self, hit: BookSearchHit, index: int) -> int:
+        """Позиция совпадения в текущем документе (вызывать после load_chapter)."""
+        assert self._search_spans is not None
+        rel = hit.offset - self._search_spans[index][0]
+        pos = len(self._chapters[index].title) + 2 + rel
+        if self._is_continuous():
+            offsets = getattr(self, "_segment_offsets", [])
+            if index < len(offsets):
+                pos += offsets[index]
+        return max(0, pos)
+
+    def jump_to_search_hit(self, hit: BookSearchHit) -> bool:
+        """Перейти к совпадению: глава, жёлтая подсветка всех в ней, курсор на целевом."""
+        index = self._hit_chapter_index(hit)
+        if index is None:
+            return False
+        self.load_chapter(index)
+        document = self.text_area.document()
+        limit = max(0, document.characterCount() - 1)
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor("yellow"))
+        fmt.setForeground(QColor("black"))
+        selections: list[QTextEdit.ExtraSelection] = []
+        target_cursor: QTextCursor | None = None
+        for other in self._search_hits:
+            if self._hit_chapter_index(other) != index:
+                continue
+            pos = min(self._hit_document_position(other, index), limit)
+            cursor = QTextCursor(document)
+            cursor.setPosition(pos)
+            cursor.setPosition(
+                min(pos + len(other.matched), limit), QTextCursor.MoveMode.KeepAnchor
+            )
+            selection = QTextEdit.ExtraSelection()
+            selection.format = fmt
+            selection.cursor = cursor
+            selections.append(selection)
+            if other is hit:
+                target_cursor = QTextCursor(cursor)
+        self._highlight_selections = selections
+        self.text_area.setExtraSelections(selections)
+        if target_cursor is not None:
+            self.text_area.setTextCursor(target_cursor)
+            self.text_area.ensureCursorVisible()
+        return True
 
     def scroll_ratio(self) -> float:
         bar = self.text_area.verticalScrollBar()

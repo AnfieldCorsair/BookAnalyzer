@@ -131,6 +131,7 @@ class AnalyticsWindow(QWidget):
     """Страница «Лаборатории текста» по уже загруженному тексту книги."""
 
     back_requested = Signal()
+    word_activated = Signal(str)  # слово из топа частот -> поиск в читалке
 
     def __init__(
         self,
@@ -198,6 +199,8 @@ class AnalyticsWindow(QWidget):
         words_tab.setObjectName("wordsTab")
         words_layout = QVBoxLayout(words_tab)
         self.words_table = _read_only_table("wordsTable", ["Слово", "Кол-во"], stretch_column=0)
+        self.words_table.setToolTip("Двойной клик по слову — найти его в книге")
+        self.words_table.itemDoubleClicked.connect(self._on_word_double_clicked)
         words_layout.addWidget(self.words_table)
         self.tabs.addTab(words_tab, "Слова")
 
@@ -314,6 +317,10 @@ class AnalyticsWindow(QWidget):
         self.proofread_table.resizeColumnsToContents()
 
     # --- Действия ------------------------------------------------------------
+
+    def _on_word_double_clicked(self, item) -> None:
+        if item is not None:
+            self.word_activated.emit(item.text())
 
     def _on_sentence_selected(self) -> None:
         rows = self.sentences_table.selectionModel().selectedRows()
