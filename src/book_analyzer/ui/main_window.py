@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from book_analyzer import __version__
-from book_analyzer.annotations_store import AnnotationStore
+from book_analyzer.annotations_store import AnnotationStore, normalize_book_path
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
     ANALYSIS_ALGORITHM_VERSION,
@@ -58,6 +58,7 @@ from book_analyzer.core import (
     classify_text_name,
     extract_cover,
     extract_document_from_path,
+    find_file_by_book_id,
     format_int,
     format_reading_time,
     iter_book_files,
@@ -108,6 +109,10 @@ class MainWindow(QMainWindow):
         self._reading_store = ReadingStore(config.reading_log_path)
         self._library_seeded = False
         self._cover_pixmaps: dict[str, QPixmap | None] = {}
+        # Индекс поиска по библиотеке (заметки + журнал чтения): подпись
+        # файлов-источников и собранные haystack'и по book_id/пути.
+        self._search_index_sig: tuple | None = None
+        self._search_extra_haystacks: dict[str, str] = {}
         # Кэш закрытой аналитики для той же книги: вкладки уже посчитаны,
         # пересчитывать с нуля при каждом открытии не нужно.
         self._analytics_cache: OrderedDict[tuple, AnalyticsWindow] = OrderedDict()
@@ -174,7 +179,9 @@ class MainWindow(QMainWindow):
         library_controls = QHBoxLayout()
         self.library_search_edit = QLineEdit()
         self.library_search_edit.setObjectName("librarySearchEdit")
-        self.library_search_edit.setPlaceholderText("Поиск по названию, автору, пути…")
+        self.library_search_edit.setPlaceholderText(
+            "Поиск по названию, автору, пути, заметкам…"
+        )
         self.library_search_edit.textChanged.connect(
             lambda _text: self._refresh_recent_books()
         )
@@ -567,6 +574,92 @@ class MainWindow(QMainWindow):
         self._refresh_recent_books()
         return record is not None
 
+    def known_book_folders(self) -> list[Path]:
+        """Папки известных книг: родительские папки библиотеки и недавних.
+
+        Источник авто-перепривязки пропавших книг: если файл просто
+        переехал в одну из этих папок (или подпапку), он находится по
+        сохранённому ``book_id`` без ручного выбора.
+        """
+        folders: list[Path] = []
+        seen: set[str] = set()
+        records = self._library.list_books("recent")
+        for path in [record.path for record in records] + list(
+            self._config.get("recent_books") or []
+        ):
+            if not path:
+                continue
+            parent = Path(path).parent
+            if str(parent) not in seen:
+                seen.add(str(parent))
+                folders.append(parent)
+        install_dir = Path(__file__).resolve().parent.parent.parent
+        if str(install_dir) not in seen:
+            folders.append(install_dir)
+        return folders
+
+    def relink_missing_book(self, record: BookRecord, target: str | Path) -> bool:
+        """Перепривязать карточку на новый файл, сохранив метаданные и обложку.
+
+        Проверка по содержимому: хэш выбранного файла должен совпасть с
+        сохранённым ``book_id`` (или у записи его ещё нет). Привязка —
+        только путь: ``book_id``/обложка/коллекция/закладки остаются
+        прежними (закладки и аннотации ключами не трогаем).
+        """
+        candidate = Path(target)
+        if not candidate.is_file():
+            return False
+        if record.book_id and book_id_for_path(candidate) != record.book_id:
+            return False
+        updated = self._library.update_path(record.book_id, str(candidate))
+        if updated is None:
+            return False
+        self._config.set_many(
+            {"last_book": str(candidate)}
+        )
+        self._refresh_recent_books()
+        return True
+
+    def _find_and_relink_missing(self, record: BookRecord) -> bool:
+        """Авто-подбор файла пропавшей книги по ``book_id`` в известных папках."""
+        if not record.book_id:
+            return False
+        found = find_file_by_book_id(record.book_id, self.known_book_folders())
+        if found is None:
+            return False
+        return self.relink_missing_book(record, found)
+
+    def _on_relink_book(self, record: BookRecord) -> None:
+        """Диалог перепривязки: авто-подбор по хэшу, иначе ручной выбор файла."""
+        if self._find_and_relink_missing(record):
+            self.statusBar().showMessage(
+                f"Книга снова найдена: {record.title}", 5000
+            )
+            return
+        start_dir = (
+            str(Path(record.path).parent) if record.path else str(Path.home())
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Найти файл книги",
+            start_dir,
+            "Книги (*.txt *.epub *.fb2 *.zip *.md *.html *.htm "
+            "*.docx *.odt *.rtf);;Все файлы (*)",
+        )
+        if not path:
+            return
+        if self.relink_missing_book(record, path):
+            self.statusBar().showMessage(
+                f"Книга снова найдена: {record.title}", 5000
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "Перепривязка книги",
+                "Выбранный файл не совпадает с книгой в библиотеке "
+                "(другой хэш содержимого). Книга осталась без файла.",
+            )
+
     def _cover_pixmap(self, record: BookRecord) -> QPixmap | None:
         if not record.cover:
             return None
@@ -586,26 +679,75 @@ class MainWindow(QMainWindow):
         return self._cover_pixmaps[record.cover]
 
     def _placeholder_cover(self, record: BookRecord) -> QPixmap:
-        """«Корешок» без обложки: цвет по хэшу книги, инициалы и формат."""
+        """Сгенерированная обложка без встроенной: автор, название, формат.
+
+        Для txt и прочих форматов без обложки рисуем «корешок» по
+        метаданным записи: цвет — по хэшу книги, сверху автор (если
+        есть), по центру название с переносом по ширине, снизу формат.
+        """
         pixmap = QPixmap(96, 136)
         seed = sum((record.book_id or record.title).encode("utf-8", "ignore"))
-        pixmap.fill(QColor(_PLACEHOLDER_COLORS[seed % len(_PLACEHOLDER_COLORS)]))
-        initials = "".join(
-            word[0] for word in record.title.split() if word[:1].isalnum()
-        )[:2].upper() or "?"
+        color = QColor(_PLACEHOLDER_COLORS[seed % len(_PLACEHOLDER_COLORS)])
+        pixmap.fill(color)
         painter = QPainter(pixmap)
         try:
+            # Тёмный корешок слева и тонкая рамка — как у книжного блока.
+            painter.fillRect(0, 0, 7, 136, color.darker(140))
             painter.setPen(QColor("#ffffff"))
+            painter.drawRect(10, 4, 81, 127)
+            inner = pixmap.rect().adjusted(14, 6, -6, -6)
+            # Автор сверху мелким шрифтом.
+            author = record.author.strip()
+            if author:
+                font = QFont(painter.font())
+                font.setPointSize(9)
+                painter.setFont(font)
+                metrics = QFontMetrics(font)
+                painter.drawText(
+                    inner.adjusted(0, 0, 0, -104),
+                    Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
+                    metrics.elidedText(
+                        author, Qt.TextElideMode.ElideRight, inner.width()
+                    ),
+                )
+                painter.drawLine(24, 24, 72, 24)
+            # Название по центру с переносом по ширине.
+            title = record.title.strip() or Path(record.path).stem
+            size = 16 if len(title) <= 18 else 13 if len(title) <= 36 else 11
             font = QFont(painter.font())
-            font.setPointSize(26)
+            font.setPointSize(size)
             font.setBold(True)
             painter.setFont(font)
-            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, initials)
+            metrics = QFontMetrics(font)
+            lines: list[str] = []
+            current = ""
+            for word in title.split():
+                candidate = f"{current} {word}".strip()
+                if current and metrics.horizontalAdvance(candidate) > inner.width():
+                    lines.append(current)
+                    current = word
+                else:
+                    current = candidate
+                if len(lines) >= 5:
+                    break
+            if current and len(lines) < 5:
+                lines.append(current)
+            text = "\n".join(lines)
+            if len(lines) >= 5 and len(" ".join(title.split())) > len(text):
+                text = text.rsplit("\n", 1)[0] + "…"
+            painter.drawText(
+                inner.adjusted(0, 18, 0, -18),
+                Qt.AlignmentFlag.AlignCenter,
+                text,
+            )
+            # Формат снизу.
             small = QFont(painter.font())
-            small.setPointSize(10)
+            small.setPointSize(9)
+            small.setBold(False)
             painter.setFont(small)
             painter.drawText(
-                pixmap.rect(), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
+                inner,
+                Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
                 record.format.upper(),
             )
         finally:
@@ -886,6 +1028,63 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "Импорт резервной копии", "\n".join(lines))
         return summary
 
+    def _library_extra_haystacks(self) -> dict[str, str]:
+        """Дополнительный текст для поиска по библиотеке: заметки и журнал чтения.
+
+        Строится по ``book_id`` (и нормализованному пути — для легаси-записей
+        без id) и перестраивается только при изменении файлов
+        заметок/журнала: обновление карточек на каждый символ ввода
+        в поиск при этом не перечитывает сторы с диска.
+        """
+
+        def _sig(path: Path) -> tuple[int, int] | None:
+            try:
+                stat = path.stat()
+            except OSError:
+                return None
+            return (stat.st_mtime_ns, stat.st_size)
+
+        sig = (
+            _sig(self._config.annotations_path),
+            _sig(self._config.reading_log_path),
+        )
+        if sig == self._search_index_sig:
+            return self._search_extra_haystacks
+        haystacks: dict[str, list[str]] = {}
+        for annotation in AnnotationStore(self._config.annotations_path).all():
+            text = f"{annotation.quote} {annotation.note}".strip().casefold()
+            if not text:
+                continue
+            if annotation.book_id:
+                haystacks.setdefault(annotation.book_id, []).append(text)
+            if annotation.book_path:
+                haystacks.setdefault(
+                    "path:" + normalize_book_path(annotation.book_path), []
+                ).append(text)
+        for session in ReadingStore(self._config.reading_log_path).list_sessions():
+            text = session.title.strip().casefold()
+            if text and session.book_id:
+                haystacks.setdefault(session.book_id, []).append(text)
+        self._search_extra_haystacks = {
+            key: " ".join(parts) for key, parts in haystacks.items()
+        }
+        self._search_index_sig = sig
+        return self._search_extra_haystacks
+
+    @staticmethod
+    def _record_matches_query(
+        record: BookRecord, query: str, extra_haystacks: dict[str, str]
+    ) -> bool:
+        """Найти ли карточку запросом: метаданные + заметки + журнал чтения."""
+        if query in f"{record.title} {record.author} {record.path}".casefold():
+            return True
+        extra = extra_haystacks.get(record.book_id, "")
+        if record.path:
+            extra += extra_haystacks.get(
+                "path:" + normalize_book_path(record.path), ""
+            )
+        return query in extra
+
     def _refresh_recent_books(self) -> None:
         """Пересобрать карточки библиотеки (имя сохранено для совместимости)."""
         if not hasattr(self, "recent_books_list"):
@@ -907,12 +1106,13 @@ class MainWindow(QMainWindow):
             query = search.text().strip().casefold()
         collection_filter = self._sync_collection_combo()
         records = self._library.list_books(order)
+        extra_haystacks = self._library_extra_haystacks() if query else {}
         shown = 0
         for record in records:
             if collection_filter is not None and record.collection != collection_filter:
                 continue
-            if query and query not in (
-                f"{record.title} {record.author} {record.path}".casefold()
+            if query and not self._record_matches_query(
+                record, query, extra_haystacks
             ):
                 continue
             item = QListWidgetItem(self._library_item_text(record))
@@ -965,7 +1165,10 @@ class MainWindow(QMainWindow):
             folder_action = menu.addAction("Открыть папку с книгой")
         collection_action = menu.addAction("В коллекцию…")
         clear_collection_action = None
+        relink_action = None
         record = self._library.find_by_path(path)
+        if record is not None and not Path(path).is_file():
+            relink_action = menu.addAction("Перепривязать…")
         if record is not None and record.collection:
             clear_collection_action = menu.addAction("Убрать из коллекции")
         menu.addSeparator()
@@ -990,6 +1193,9 @@ class MainWindow(QMainWindow):
                 self.assign_collection(path, name)
         elif clear_collection_action is not None and chosen is clear_collection_action:
             self.assign_collection(path, "")
+        elif relink_action is not None and chosen is relink_action:
+            assert record is not None
+            self._on_relink_book(record)
         elif chosen is remove_action:
             self.remove_from_library(path)
 
@@ -1013,7 +1219,15 @@ class MainWindow(QMainWindow):
     def open_recent_book(self, path: str | Path) -> ReaderWindow | None:
         """Открыть недавнюю книгу: с закладки, если есть, иначе с начала."""
         if not self.load_book(path):
-            return None
+            # Файл мог переехать: сначала молча ищем по book_id в
+            # известных папках и перепривязываем карточку.
+            record = self._library.find_by_path(path)
+            if record is not None and self._find_and_relink_missing(record):
+                updated = self._library.get(record.book_id) or record
+                if not self.load_book(updated.path):
+                    return None
+            else:
+                return None
         return self.open_bookmark() or self.open_reader()
 
     def _schedule_restore_last_book(self) -> None:

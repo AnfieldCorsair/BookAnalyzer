@@ -57,12 +57,43 @@ def book_id_for_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Кэш book_id по файлу: ключ — (путь, размер, mtime_ns). Один и тот же
+# файл опознаётся много раз за сессию (сидирование недавних, импорт
+# папки, открытие в читалке, поиск по папкам) — без кэша каждый вызов
+# перечитывал и перехэшировал весь файл. Ключ по mtime+size сам
+# инвалидируется при изменении файла; кап на размер — сброс целиком
+# (проще LRU для чисто перфоманс-кэша).
+_BOOK_ID_CACHE_MAX = 4096
+_book_id_cache: dict[tuple[str, int, int], str] = {}
+
+
 def book_id_for_path(path: str | Path) -> str:
-    """``book_id_for_bytes`` по файлу; пустой при ошибке чтения/отсутствии."""
+    """``book_id_for_bytes`` по файлу; пустой при ошибке чтения/отсутствии.
+
+    Файл читается чанками (1 МиБ), хэш кэшируется по (путь, размер,
+    mtime): повторный вызов для неизменённого файла — без чтения.
+    """
+    target = Path(path)
     try:
-        return book_id_for_bytes(Path(path).read_bytes())
+        stat = target.stat()
     except OSError:
         return ""
+    key = (str(target), stat.st_size, stat.st_mtime_ns)
+    cached = _book_id_cache.get(key)
+    if cached is not None:
+        return cached
+    hasher = hashlib.sha256()
+    try:
+        with target.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                hasher.update(chunk)
+    except OSError:
+        return ""
+    book_id = hasher.hexdigest()
+    if len(_book_id_cache) >= _BOOK_ID_CACHE_MAX:
+        _book_id_cache.clear()
+    _book_id_cache[key] = book_id
+    return book_id
 
 
 # Частотные русские слова для эвристики legacy-кодировок: правильно

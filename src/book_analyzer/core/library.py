@@ -14,15 +14,19 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .text_io import book_id_for_path
 
 __all__ = [
     "BOOK_SUFFIXES",
     "BookRecord",
     "ImportSummary",
     "build_record",
+    "find_file_by_book_id",
     "guess_title",
     "iter_book_files",
     "sort_records",
@@ -240,6 +244,38 @@ def iter_book_files(root: str | Path) -> list[Path]:
         ),
         key=lambda path: str(path).casefold(),
     )
+
+
+def find_file_by_book_id(
+    book_id: str,
+    folders: Iterable[str | Path],
+    *,
+    max_files: int = 20_000,
+) -> Path | None:
+    """Найти файл книги по её ``book_id`` среди известных папок.
+
+    Папки обходятся рекурсивно по книжным суффиксам (``iter_book_files``,
+    дубли папок пропускаются), каждый кандидат хэшируется
+    (``book_id_for_path`` с его кэшем); совпадение по содержимому —
+    книга просто переехала. ``max_files`` — предохранитель от
+    гигантских деревьев: сверх лимита возвращаем ``None``.
+    """
+    if not book_id:
+        return None
+    seen_dirs: set[str] = set()
+    examined = 0
+    for folder in folders:
+        root = Path(folder)
+        if str(root) in seen_dirs or not root.is_dir():
+            continue
+        seen_dirs.add(str(root))
+        for candidate in iter_book_files(root):
+            examined += 1
+            if examined > max_files:
+                return None
+            if book_id_for_path(candidate) == book_id:
+                return candidate
+    return None
 
 
 def sort_records(records: list[BookRecord], order: str = "recent") -> list[BookRecord]:

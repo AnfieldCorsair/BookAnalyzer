@@ -62,3 +62,50 @@ def test_detect_utf8_and_ascii_stay_utf8():
 
     assert detect_encoding(PROSE.encode("utf-8")) == "utf-8"
     assert detect_encoding(b"Plain ASCII text.\nChapter 1\n") == "utf-8"
+
+
+# --- book_id: чанки + кэш по (путь, размер, mtime) ---------------------------
+
+
+def test_book_id_for_path_chunked_matches_bytes(tmp_path):
+    import hashlib
+
+    from book_analyzer.core import book_id_for_bytes, book_id_for_path
+
+    data = (b"0123456789abcdef" * 200_000)  # ~3.2 МБ — несколько чанков
+    path = tmp_path / "big.bin"
+    path.write_bytes(data)
+    assert book_id_for_path(path) == hashlib.sha256(data).hexdigest()
+    assert book_id_for_path(path) == book_id_for_bytes(data)
+
+
+def test_book_id_cache_uses_size_and_mtime(tmp_path):
+    import os
+
+    from book_analyzer.core import book_id_for_path
+    from book_analyzer.core.text_io import _book_id_cache
+
+    _book_id_cache.clear()
+    path = tmp_path / "book.txt"
+    path.write_bytes(b"aaaa")
+    first = book_id_for_path(path)
+    stat = path.stat()
+    assert first
+    # Тот же размер и mtime — кэш отдаёт значение без перечитывания,
+    # даже если байты на диске уже другие (ключ кэша = size+mtime).
+    path.write_bytes(b"bbbb")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert book_id_for_path(path) == first
+    # Новый mtime — пересчёт.
+    os.utime(
+        path,
+        ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000),
+    )
+    assert book_id_for_path(path) != first
+    _book_id_cache.clear()
+
+
+def test_book_id_for_missing_path_is_empty(tmp_path):
+    from book_analyzer.core import book_id_for_path
+
+    assert book_id_for_path(tmp_path / "nope.txt") == ""
