@@ -21,10 +21,13 @@ from .analysis import (
     water_percentage,
 )
 from .annotations import (
+    HIGHLIGHT_COLOR_LABELS,
     HIGHLIGHT_COLORS,
+    MAX_QUOTE_LENGTH,
     Annotation,
     create_anchor,
     export_markdown,
+    find_duplicate,
     resolve_anchor,
     sort_annotations,
 )
@@ -52,6 +55,8 @@ from .text_io import decode_book_bytes, read_book
 __all__ = [
     "DOUBLE_SPACE_LABEL",
     "HIGHLIGHT_COLORS",
+    "HIGHLIGHT_COLOR_LABELS",
+    "MAX_QUOTE_LENGTH",
     "MISSING_SPACE_LABEL",
     "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
@@ -73,6 +78,7 @@ __all__ = [
     "decode_book_bytes",
     "dialogue_balance",
     "export_markdown",
+    "find_duplicate",
     "find_occurrences",
     "find_repetitions",
     "format_int",

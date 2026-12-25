@@ -30,6 +30,32 @@ def test_pyproject_version_matches_package():
     assert _pyproject_version() == book_analyzer.__version__
 
 
+def _expected_quadruple(version: str) -> tuple[int, int, int, int]:
+    """PEP 440 (1.0.0a2) → Windows-четвёрка (1, 0, 0, 2)."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:a(\d+))?", version)
+    assert match is not None, version
+    major, minor, patch, alpha = match.groups()
+    return int(major), int(minor), int(patch), int(alpha or 0)
+
+
+def test_version_info_matches_package_and_pyproject():
+    """version_info.txt — четвёртое место версии (после релизной гонки a2,
+    где ProductVersion отставал на альфу): сверяем все три формы."""
+    text = (ROOT / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    quad_match = re.search(r"filevers=\(([^)]*)\)", text)
+    assert quad_match is not None
+    filevers = tuple(int(part) for part in quad_match.group(1).split(","))
+    file_version = re.search(r"StringStruct\('FileVersion', '([^']+)'\)", text)
+    product_version = re.search(r"StringStruct\('ProductVersion', '([^']+)'\)", text)
+    assert file_version is not None and product_version is not None
+
+    quad = _expected_quadruple(EXPECTED)
+    assert _pyproject_version() == EXPECTED
+    assert filevers == quad
+    assert file_version.group(1) == ".".join(str(part) for part in quad)
+    assert product_version.group(1) == EXPECTED
+
+
 def test_license_ref_matches_root_license():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'license = "LicenseRef-MITNC-1.1"' in text

@@ -1,6 +1,12 @@
 """Заметки: доменная модель ядра, якоря цитат, JSON-стор."""
 
-from book_analyzer.annotations_store import AnnotationStore
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from book_analyzer.annotations_store import AnnotationStore, normalize_book_path
 from book_analyzer.core.annotations import (
     Annotation,
     create_anchor,
@@ -130,3 +136,152 @@ def test_store_ignores_entries_without_quote(tmp_path):
     store = AnnotationStore(path)
     assert store.list_for_book(None) == []  # None-путь безопасен
     assert [a.quote for a in store.all()] == ["ok"]
+
+
+def test_from_dict_rejects_unfixable_garbage():
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"quote": "текст", "chapter_index": "мусор"})
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"quote": "текст", "chapter_index": -1})
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"quote": "текст", "chapter_index": 1.5})
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"quote": "текст", "chapter_index": True})
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"chapter_index": 0})  # нет цитаты
+    with pytest.raises(ValueError):
+        Annotation.from_dict({"quote": "   ", "chapter_index": 0})
+
+
+def test_store_skips_garbage_entries_and_keeps_valid(tmp_path, caplog):
+    path = tmp_path / "annotations.json"
+    payload = {
+        "version": 1,
+        "annotations": [
+            {"quote": "мусорный индекс", "chapter_index": "не число"},
+            {"quote": "минус", "chapter_index": -3},
+            {"chapter_index": 0},  # без цитаты
+            "вообще не словарь",
+            {"quote": "живая", "chapter_index": 2, "book_path": "books/a.txt"},
+        ],
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="book_analyzer.annotations_store"):
+        store = AnnotationStore(path)  # не должен упасть
+    assert [a.quote for a in store.all()] == ["живая"]
+    assert "Пропущено битых записей" in caplog.text
+
+
+def test_store_future_version_not_loaded_and_file_kept(tmp_path):
+    path = tmp_path / "annotations.json"
+    original = json.dumps(
+        {"version": 2, "annotations": [{"quote": "из будущего", "chapter_index": 0}]},
+        ensure_ascii=False,
+    )
+    path.write_text(original, encoding="utf-8")
+    store = AnnotationStore(path)
+    assert store.all() == []  # версия 2 молча как 1 не читается
+    assert path.read_text(encoding="utf-8") == original  # сам не трогает
+    store.add(make_annotation(quote="новая"))
+    backup = path.with_name("annotations.json.bak")
+    assert backup.exists()
+    assert json.loads(backup.read_text(encoding="utf-8"))["version"] == 2
+    reloaded = AnnotationStore(path)
+    assert [a.quote for a in reloaded.all()] == ["новая"]
+
+
+def test_store_missing_version_not_loaded(tmp_path):
+    path = tmp_path / "annotations.json"
+    path.write_text('{"annotations": [{"quote": "x", "chapter_index": 0}]}', encoding="utf-8")
+    assert AnnotationStore(path).all() == []
+
+
+def test_store_corrupt_file_backed_up_before_overwrite(tmp_path):
+    path = tmp_path / "annotations.json"
+    path.write_text("{ не json", encoding="utf-8")
+    store = AnnotationStore(path)
+    assert store.all() == []
+    store.add(make_annotation(quote="первая"))
+    backup = path.with_name("annotations.json.bak")
+    assert backup.read_text(encoding="utf-8") == "{ не json"
+    assert [a.quote for a in AnnotationStore(path).all()] == ["первая"]
+
+
+def test_store_partial_garbage_backed_up(tmp_path):
+    path = tmp_path / "annotations.json"
+    payload = {
+        "version": 1,
+        "annotations": [
+            {"quote": "битая", "chapter_index": "мусор"},
+            {"quote": "живая", "chapter_index": 0},
+        ],
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    store = AnnotationStore(path)
+    assert [a.quote for a in store.all()] == ["живая"]
+    store.add(make_annotation(quote="ещё"))
+    backup = json.loads(
+        path.with_name("annotations.json.bak").read_text(encoding="utf-8")
+    )
+    assert len(backup["annotations"]) == 2  # оригинал с битой записью цел
+
+
+def test_store_save_failure_is_reported_not_swallowed(tmp_path, caplog):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("файл, а не папка", encoding="utf-8")
+    store = AnnotationStore(blocker / "annotations.json")
+    with caplog.at_level(logging.WARNING, logger="book_analyzer.annotations_store"):
+        assert store.save() is False
+    assert store.last_save_error  # причина доступна UI
+    assert "Не удалось сохранить" in caplog.text
+
+
+def test_store_normalizes_book_path(tmp_path):
+    store = AnnotationStore(tmp_path / "annotations.json")
+    store.add(make_annotation(book_path="books/../books/a.txt", quote="цитата"))
+    expected = str((Path.cwd() / "books" / "a.txt").resolve())
+    assert store.list_for_book("books/a.txt")[0].quote == "цитата"
+    assert store.list_for_book(expected)[0].quote == "цитата"
+    assert store.list_for_book("./books/a.txt")[0].quote == "цитата"
+    assert normalize_book_path("books/a.txt") == expected
+    assert normalize_book_path(None) == ""
+
+
+def test_store_add_dedupes_same_quote_in_same_chapter(tmp_path):
+    store = AnnotationStore(tmp_path / "annotations.json")
+    first = store.add(make_annotation(quote="повтор"))
+    again = store.add(make_annotation(quote="повтор"))
+    assert again.id == first.id
+    assert len(store.list_for_book("books/a.txt")) == 1
+    store.add(make_annotation(quote="повтор", chapter_index=2))
+    assert len(store.list_for_book("books/a.txt")) == 2  # другая глава — можно
+    assert store.find_duplicate("books/a.txt", 1, "повтор") is first
+    assert store.find_duplicate("books/a.txt", 1, "другое") is None
+
+
+def test_resolve_anchor_partial_context_after_edit():
+    original = "Кот сидит повтор тихо. Пёс сидит повтор громко."
+    anchor = create_anchor(original, "повтор", near=original.index("Пёс"))
+    assert anchor is not None
+    _start, _end, prefix, suffix = anchor
+    annotation = make_annotation(prefix=prefix, suffix=suffix)
+    # Текст правили: «сидит» → «лежит» у нужного вхождения; суффикс цел.
+    edited = "Кот сидит повтор тихо. Пёс лежит повтор громко."
+    resolved = resolve_anchor(edited, annotation)
+    assert resolved is not None
+    start, end = resolved
+    assert edited[start:end] == "повтор"
+    assert start == edited.index("Пёс лежит") + len("Пёс лежит ")
+
+
+def test_export_markdown_color_labels_and_heading_escaping():
+    annotations = [
+        make_annotation(chapter_index=0, quote="строка", color="pink"),
+    ]
+    text = export_markdown(
+        annotations, ["# Глава с решёткой"], "# Книга\n## Подделка заголовка"
+    )
+    assert text.splitlines()[0] == "# \\# Книга ## Подделка заголовка"
+    assert "\n## Подделка заголовка" not in text  # инъекции структуры нет
+    assert "## \\# Глава с решёткой" in text
+    assert "*Цвет выделения: Розовый*" in text

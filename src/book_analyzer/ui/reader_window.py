@@ -9,14 +9,17 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtGui import (
     QAction,
+    QBrush,
     QColor,
     QFont,
     QFontMetrics,
+    QIcon,
     QKeySequence,
     QMouseEvent,
     QPainter,
     QPaintEvent,
     QPalette,
+    QPixmap,
     QShortcut,
     QTextBlockFormat,
     QTextCharFormat,
@@ -45,7 +48,9 @@ from PySide6.QtWidgets import (
 from book_analyzer.annotations_store import AnnotationStore
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    HIGHLIGHT_COLOR_LABELS,
     HIGHLIGHT_COLORS,
+    MAX_QUOTE_LENGTH,
     Annotation,
     Chapter,
     chapters_containing,
@@ -65,6 +70,19 @@ ANNOTATION_QCOLORS = {
     "blue": QColor("#527a9e"),
     "pink": QColor("#bc6c7e"),
 }
+
+
+def _color_icon(color_key: str) -> QIcon:
+    """Живой цветной квадратик для меню и списка заметок."""
+    pixmap = QPixmap(16, 16)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.fillRect(
+        pixmap.rect(),
+        ANNOTATION_QCOLORS.get(color_key, ANNOTATION_QCOLORS["yellow"]),
+    )
+    painter.end()
+    return QIcon(pixmap)
 
 
 class ChapterProgressBar(QWidget):
@@ -178,6 +196,11 @@ class ReaderWindow(QWidget):
         self._chapter_words = [len(c.content.split()) for c in self._chapters]
         self._total_words = sum(self._chapter_words)
         self._annotations = AnnotationStore(config.annotations_path)
+        # Кэш разрешённых позиций цитат: id -> ((глава, цитата, prefix, suffix), (start, end)|None).
+        # Отпечаток в ключе сам инвалидирует запись при изменении аннотации.
+        self._anchor_cache: dict[
+            str, tuple[tuple[int, str, str, str], tuple[int, int] | None]
+        ] = {}
         self._segment_offsets: list[int] = []
 
         self.setObjectName("readerWindow")
@@ -421,6 +444,14 @@ class ReaderWindow(QWidget):
         title = QLabel("Заметки и выделения")
         title.setObjectName("annotationsTitle")
         layout.addWidget(title)
+        self.annotations_search_edit = QLineEdit()
+        self.annotations_search_edit.setObjectName("annotationsSearchEdit")
+        self.annotations_search_edit.setPlaceholderText("Поиск по цитате и заметке…")
+        self.annotations_search_edit.setClearButtonEnabled(True)
+        self.annotations_search_edit.textChanged.connect(
+            lambda _text: self._refresh_annotations_list()
+        )
+        layout.addWidget(self.annotations_search_edit)
         self.annotations_list = QListWidget()
         self.annotations_list.setObjectName("annotationsList")
         self.annotations_list.setMinimumWidth(240)
@@ -450,8 +481,15 @@ class ReaderWindow(QWidget):
     def _refresh_annotations_list(self) -> None:
         if not hasattr(self, "annotations_list"):
             return
+        query = ""
+        if hasattr(self, "annotations_search_edit"):
+            query = self.annotations_search_edit.text().strip().casefold()
         self.annotations_list.clear()
         for annotation in self.annotations_for_book():
+            if query and query not in annotation.quote.casefold() and (
+                query not in annotation.note.casefold()
+            ):
+                continue
             chapter = annotation.chapter_index
             title = (
                 self._chapters[chapter].title
@@ -463,6 +501,7 @@ class ReaderWindow(QWidget):
             if annotation.note.strip():
                 label += " — есть заметка"
             item = QListWidgetItem(label)
+            item.setIcon(_color_icon(annotation.color))
             item.setData(Qt.ItemDataRole.UserRole, annotation.id)
             item.setToolTip(annotation.note or annotation.quote)
             self.annotations_list.addItem(item)
@@ -504,6 +543,22 @@ class ReaderWindow(QWidget):
             return None
         content = self._chapters[chapter_index].content
         quote = cursor.selectedText().replace("\u2029", "\n")
+        cleaned = quote.strip()
+        if len(cleaned) > MAX_QUOTE_LENGTH:
+            QMessageBox.warning(
+                self,
+                "Слишком длинное выделение",
+                f"Выделение длиннее {MAX_QUOTE_LENGTH} знаков — "
+                "сократите фрагмент и выделите нужное ещё раз.",
+            )
+            return None
+        duplicate = self._annotations.find_duplicate(
+            self._filepath, chapter_index, cleaned
+        )
+        if duplicate is not None:
+            if note and not duplicate.note.strip():
+                self.update_annotation(duplicate.id, note=note)
+            return duplicate
         anchor = create_anchor(content, quote, near=max(0, content_offset))
         if anchor is None:
             return None
@@ -518,9 +573,22 @@ class ReaderWindow(QWidget):
             color=color if color in HIGHLIGHT_COLORS else "yellow",
         )
         self._annotations.add(annotation)
+        self._warn_if_annotations_not_saved()
         self._refresh_annotations_list()
         self._apply_annotation_formatting()
         return annotation
+
+    def _warn_if_annotations_not_saved(self) -> None:
+        """Стор записал ошибку сохранения логом — покажем её и человеку."""
+        error = self._annotations.last_save_error
+        if error:
+            self._annotations.last_save_error = None
+            QMessageBox.warning(
+                self,
+                "Заметки не сохранены",
+                f"Не удалось записать файл заметок:\n{error}\n"
+                "Заметка останется только в этой сессии.",
+            )
 
     def update_annotation(
         self, annotation_id: str, note: str | None = None, color: str | None = None
@@ -528,8 +596,17 @@ class ReaderWindow(QWidget):
         annotation = self._annotations.get(annotation_id)
         if annotation is None:
             return False
+        # Перекраска: сначала явная очистка старого фона в том же
+        # диапазоне, иначе при перекрытиях может остаться «призрак».
+        if (
+            color is not None
+            and color in HIGHLIGHT_COLORS
+            and color != annotation.color
+        ):
+            self._set_annotation_background(annotation, None)
         annotation.touch(note=note, color=color)
         updated = self._annotations.update(annotation)
+        self._warn_if_annotations_not_saved()
         self._refresh_annotations_list()
         self._apply_annotation_formatting()
         return updated
@@ -537,9 +614,24 @@ class ReaderWindow(QWidget):
     def remove_annotation(self, annotation_id: str) -> bool:
         if not self._annotations.remove(annotation_id):
             return False
+        self._warn_if_annotations_not_saved()
         self._refresh_annotations_list()
         self._reload_preserving_position()
         return True
+
+    def _delete_annotation_with_confirmation(self, annotation: Annotation) -> bool:
+        """Удаление из UI — с подтверждением (случайный клик не стирает)."""
+        snippet = annotation.quote.replace("\n", " ").strip()[:70]
+        answer = QMessageBox.question(
+            self,
+            "Удалить выделение?",
+            f"Удалить выделение «{snippet}»?\nДействие нельзя отменить.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            return self.remove_annotation(annotation.id)
+        return False
 
     def export_annotations_markdown(self) -> str:
         book_title = (
@@ -551,6 +643,21 @@ class ReaderWindow(QWidget):
             book_title,
         )
 
+    def export_annotations_to_file(self, path: str | Path) -> bool:
+        """Записать Markdown-экспорт; ошибка — предупреждение, не падение."""
+        try:
+            Path(path).write_text(
+                self.export_annotations_markdown(), encoding="utf-8"
+            )
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Экспорт не выполнен",
+                f"Не удалось записать файл:\n{exc}",
+            )
+            return False
+        return True
+
     def _reload_preserving_position(self) -> None:
         index = self._current_index
         fraction = self._current_fraction()
@@ -558,35 +665,72 @@ class ReaderWindow(QWidget):
             self._continuous_built = False  # сбросить mergeCharFormat-форматы
         self.load_chapter(index, fraction)
 
-    def _apply_annotation_formatting(self) -> None:
-        """Раскрасить диапазоны выделений в текущем документе."""
+    def _resolve_annotation(
+        self, annotation: Annotation
+    ) -> tuple[int, int] | None:
+        """Позиция цитаты в теле главы, с кэшем по отпечатку аннотации.
+
+        Текст книги в жизни окна не меняется; отпечаток (глава+цитата+
+        контекст) в ключе сам инвалидирует запись после правки аннотации.
+        """
+        fingerprint = (
+            annotation.chapter_index,
+            annotation.quote,
+            annotation.prefix,
+            annotation.suffix,
+        )
+        cached = self._anchor_cache.get(annotation.id)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+        resolved: tuple[int, int] | None = None
+        if 0 <= annotation.chapter_index < len(self._chapters):
+            resolved = resolve_anchor(
+                self._chapters[annotation.chapter_index].content, annotation
+            )
+        self._anchor_cache[annotation.id] = (fingerprint, resolved)
+        return resolved
+
+    def _set_annotation_background(
+        self, annotation: Annotation, qcolor: QColor | None
+    ) -> None:
+        """Поставить/снять фон диапазона аннотации в текущем документе.
+
+        ``qcolor=None`` — явная очистка (перекраска без «призраков»).
+        Диапазоны глав вне текущего документа пропускаются молча.
+        """
         if not self._filepath or not hasattr(self, "text_area"):
             return
-        document = self.text_area.document()
-        continuous = self._is_continuous()
+        chapter_index = annotation.chapter_index
+        if not (0 <= chapter_index < len(self._chapters)):
+            return
+        if not self._is_continuous() and chapter_index != self._current_index:
+            return
+        resolved = self._resolve_annotation(annotation)
+        if resolved is None:
+            return
+        start, end = resolved
+        fmt = QTextCharFormat()
+        if qcolor is None:
+            fmt.setBackground(QBrush(Qt.BrushStyle.NoBrush))
+        else:
+            fmt.setBackground(qcolor)
+        cursor = QTextCursor(self.text_area.document())
+        cursor.setPosition(self._doc_position(chapter_index, start))
+        cursor.setPosition(
+            self._doc_position(chapter_index, end),
+            QTextCursor.KeepAnchor,
+        )
+        cursor.mergeCharFormat(fmt)
+
+    def _apply_annotation_formatting(self) -> None:
+        """Раскрасить диапазоны выделений в текущем документе."""
         for annotation in self.annotations_for_book():
-            chapter_index = annotation.chapter_index
-            if not continuous and chapter_index != self._current_index:
-                continue
-            if not (0 <= chapter_index < len(self._chapters)):
-                continue
-            resolved = resolve_anchor(
-                self._chapters[chapter_index].content, annotation
+            self._set_annotation_background(
+                annotation,
+                ANNOTATION_QCOLORS.get(
+                    annotation.color, ANNOTATION_QCOLORS["yellow"]
+                ),
             )
-            if resolved is None:
-                continue
-            start, end = resolved
-            fmt = QTextCharFormat()
-            fmt.setBackground(
-                ANNOTATION_QCOLORS.get(annotation.color, ANNOTATION_QCOLORS["yellow"])
-            )
-            cursor = QTextCursor(document)
-            cursor.setPosition(self._doc_position(chapter_index, start))
-            cursor.setPosition(
-                self._doc_position(chapter_index, end),
-                QTextCursor.KeepAnchor,
-            )
-            cursor.mergeCharFormat(fmt)
 
     def _annotation_at_point(self, pos) -> Annotation | None:
         cursor = self.text_area.cursorForPosition(pos)
@@ -596,9 +740,7 @@ class ReaderWindow(QWidget):
         for annotation in self.annotations_for_book():
             if annotation.chapter_index != chapter_index:
                 continue
-            resolved = resolve_anchor(
-                self._chapters[chapter_index].content, annotation
-            )
+            resolved = self._resolve_annotation(annotation)
             if resolved and resolved[0] <= offset < resolved[1]:
                 return annotation
         return None
@@ -616,12 +758,15 @@ class ReaderWindow(QWidget):
         ):
             return False
         chapter = self._chapters[annotation.chapter_index]
-        resolved = resolve_anchor(chapter.content, annotation)
+        resolved = self._resolve_annotation(annotation)
         if resolved is None:
             return False
         start, end = resolved
-        fraction = start / max(1, len(chapter.content))
-        if annotation.chapter_index != self._current_index or self._is_continuous():
+        in_continuous_doc = self._is_continuous() and self._continuous_built
+        if not in_continuous_doc and (
+            annotation.chapter_index != self._current_index or self._is_continuous()
+        ):
+            fraction = start / max(1, len(chapter.content))
             self.load_chapter(
                 annotation.chapter_index, fraction if self._is_continuous() else 0.0
             )
@@ -633,6 +778,15 @@ class ReaderWindow(QWidget):
         )
         self.text_area.setTextCursor(cursor)
         self.text_area.ensureCursorVisible()
+        if in_continuous_doc and self._current_index != annotation.chapter_index:
+            # Скролл мог не обновить «текущую» главу (цитата у края экрана) —
+            # переход по заметке означает именно её главу.
+            self._current_index = annotation.chapter_index
+            self._loading = True
+            if self.chapter_list.currentRow() != annotation.chapter_index:
+                self.chapter_list.setCurrentRow(annotation.chapter_index)
+            self._loading = False
+            self._sync_chapter_header(annotation.chapter_index)
         return True
 
     def _selected_annotation_from_list(self) -> Annotation | None:
@@ -641,38 +795,48 @@ class ReaderWindow(QWidget):
             return None
         return self._annotations.get(str(item.data(Qt.ItemDataRole.UserRole)))
 
-    def _edit_selected_annotation(self) -> None:
-        annotation = self._selected_annotation_from_list() or getattr(
-            self, "_annotation_at_cache", None
-        )
-        if annotation is None:
-            return
+    def _edit_annotation(self, annotation: Annotation) -> None:
         text, ok = QInputDialog.getMultiLineText(
             self, "Заметка", "Текст заметки:", annotation.note
         )
         if ok:
             self.update_annotation(annotation.id, note=text)
 
+    def _edit_selected_annotation(self) -> None:
+        annotation = self._selected_annotation_from_list()
+        if annotation is not None:
+            self._edit_annotation(annotation)
+
     def _delete_selected_annotation(self) -> None:
         annotation = self._selected_annotation_from_list()
         if annotation is not None:
-            self.remove_annotation(annotation.id)
+            self._delete_annotation_with_confirmation(annotation)
 
     def _export_annotations_clicked(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
             self, "Экспорт заметок", "", "Markdown (*.md)"
         )
         if path:
-            Path(path).write_text(
-                self.export_annotations_markdown(), encoding="utf-8"
+            self.export_annotations_to_file(path)
+
+    def _add_color_actions(self, menu: QMenu, on_pick) -> None:
+        """Пункты цветов: русская подпись + живой цветной квадратик."""
+        for color_key in HIGHLIGHT_COLORS:
+            action = QAction(
+                _color_icon(color_key),
+                HIGHLIGHT_COLOR_LABELS.get(color_key, color_key),
+                menu,
             )
+            action.triggered.connect(
+                lambda _checked=False, key=color_key: on_pick(key)
+            )
+            menu.addAction(action)
 
     def _on_text_context_menu(self, pos) -> None:
         menu = QMenu(self)
         cursor = self.text_area.textCursor()
         has_selection = cursor.hasSelection()
         annotation_at = self._annotation_at_point(pos)
-        self._annotation_at_cache = annotation_at
         if has_selection:
             create_action = QAction("Выделить", menu)
             create_action.triggered.connect(
@@ -683,33 +847,30 @@ class ReaderWindow(QWidget):
             note_action.triggered.connect(self._create_note_from_selection)
             menu.addAction(note_action)
             color_menu = menu.addMenu("Цвет выделения")
-            for color_key in HIGHLIGHT_COLORS:
-                color_action = QAction(color_key, color_menu)
-                color_action.triggered.connect(
-                    lambda _checked=False, key=color_key: (
-                        self.create_annotation_from_selection(color=key)
-                    )
-                )
-                color_menu.addAction(color_action)
+            self._add_color_actions(
+                color_menu,
+                lambda key: self.create_annotation_from_selection(color=key),
+            )
         if annotation_at is not None:
             if has_selection:
                 menu.addSeparator()
             edit_action = QAction("Изменить заметку…", menu)
-            edit_action.triggered.connect(self._edit_annotation_at_cursor)
+            edit_action.triggered.connect(
+                lambda _checked=False, ann=annotation_at: self._edit_annotation(ann)
+            )
             menu.addAction(edit_action)
-            if has_selection:
-                recolor_menu = menu.addMenu("Перекрасить")
-                for color_key in HIGHLIGHT_COLORS:
-                    recolor_action = QAction(color_key, recolor_menu)
-                    recolor_action.triggered.connect(
-                        lambda _checked=False, key=color_key, ann=annotation_at: (
-                            self.update_annotation(ann.id, color=key)
-                        )
-                    )
-                    recolor_menu.addAction(recolor_action)
+            recolor_menu = menu.addMenu("Перекрасить")
+            self._add_color_actions(
+                recolor_menu,
+                lambda key, ann=annotation_at: self.update_annotation(
+                    ann.id, color=key
+                ),
+            )
             delete_action = QAction("Удалить выделение", menu)
             delete_action.triggered.connect(
-                lambda: self.remove_annotation(annotation_at.id)
+                lambda _checked=False, ann=annotation_at: (
+                    self._delete_annotation_with_confirmation(ann)
+                )
             )
             menu.addAction(delete_action)
         menu.addSeparator()
@@ -724,16 +885,6 @@ class ReaderWindow(QWidget):
         text, ok = QInputDialog.getMultiLineText(self, "Заметка", "Текст заметки:")
         if ok:
             self.create_annotation_from_selection(note=text)
-
-    def _edit_annotation_at_cursor(self) -> None:
-        annotation = getattr(self, "_annotation_at_cache", None)
-        if annotation is None:
-            return
-        text, ok = QInputDialog.getMultiLineText(
-            self, "Заметка", "Текст заметки:", annotation.note
-        )
-        if ok:
-            self.update_annotation(annotation.id, note=text)
 
     # --- Прогресс и оставшееся время -------------------------------------------
 
