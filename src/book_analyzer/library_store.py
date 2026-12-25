@@ -323,6 +323,22 @@ class LibraryStore:
         self.save()
         return True
 
+    def update_path(self, book_id: str, new_path: str) -> BookRecord | None:
+        """Перепривязать запись на новый путь файла (книга переехала).
+
+        Только путь: ``book_id``, обложка, коллекция и метаданные
+        сохраняются — закладки/аннотации ключами не затронуты.
+        """
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        updated = replace(
+            record, path=normalize_book_path(new_path) or new_path
+        )
+        self._books[book_id] = updated
+        self.save()
+        return updated
+
     def set_collection(self, book_id: str, collection: str) -> BookRecord | None:
         """Назначить/снять коллекцию книги (пустая строка — без коллекции)."""
         record = self._books.get(book_id)

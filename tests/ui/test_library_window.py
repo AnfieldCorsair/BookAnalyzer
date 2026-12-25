@@ -226,3 +226,134 @@ def test_collection_assign_filter_and_clear(main_window, tmp_path):
     assert main_window.assign_collection(one, "") is True
     main_window.library_collection_combo.setCurrentIndex(0)
     assert main_window.recent_books_list.count() == 2
+
+
+# --- #16: поиск по заметкам/журналу, перепривязка, генерируемая обложка ----
+
+
+def test_library_search_matches_annotations_and_reading_log(main_window, tmp_path):
+    from book_analyzer.annotations_store import AnnotationStore
+    from book_analyzer.core.annotations import Annotation
+    from book_analyzer.core.reading import ReadingSession
+    from book_analyzer.reading_store import ReadingStore
+
+    one = tmp_path / "one.txt"
+    one.write_text(TXT_ONE, encoding="utf-8")
+    two = tmp_path / "two.txt"
+    two.write_text(TXT_TWO, encoding="utf-8")
+    assert main_window.load_book(one) is True
+    assert main_window.load_book(two) is True
+    by_title = {r.title: r for r in main_window.library_books()}
+    one_id = by_title["Мастер и Маргарита"].book_id
+    two_id = by_title["Тихий Дон"].book_id
+
+    store = AnnotationStore(main_window._config.annotations_path)
+    store.add(
+        Annotation(
+            book_id=one_id,
+            book_path=str(one),
+            chapter_index=1,
+            quote="уникальнаяцитатаxyz",
+            note="секретнаязаметкаabc",
+        )
+    )
+    # Журнал: название сессии второй книги, которого нет в её метаданных
+    # как отдельного поля — поиск находит по журналу чтения.
+    reading = ReadingStore(main_window._config.reading_log_path)
+    reading.append_session(
+        ReadingSession(
+            id="s-search-1",
+            book_id=two_id,
+            path=str(two),
+            title="журнальное-название-two",
+            started_at="2026-01-01T10:00:00+00:00",
+            ended_at="2026-01-01T10:10:00+00:00",
+            book_words=100,
+            chapter_count=2,
+            segments=(),
+        )
+    )
+
+    main_window.library_search_edit.setText("секретнаязаметкаabc")
+    assert main_window.recent_books_list.count() == 1
+    assert "Мастер" in main_window.recent_books_list.item(0).text()
+
+    main_window.library_search_edit.setText("уникальнаяцитатаxyz")
+    assert main_window.recent_books_list.count() == 1
+
+    main_window.library_search_edit.setText("журнальное-название-two")
+    assert main_window.recent_books_list.count() == 1
+    assert "Тихий" in main_window.recent_books_list.item(0).text()
+
+
+def test_relink_missing_book_by_moved_file(main_window, tmp_path, monkeypatch):
+    book = tmp_path / "book.txt"
+    book.write_text(TXT_ONE, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    record = main_window.library_books()[0]
+    assert record.collection == ""
+
+    moved_dir = tmp_path / "moved"
+    moved_dir.mkdir()
+    moved = moved_dir / "renamed.txt"
+    book.rename(moved)
+    main_window._refresh_recent_books()
+
+    item = main_window.recent_books_list.item(0)
+    assert "файл не найден" in item.text()
+
+    assert main_window.relink_missing_book(record, moved) is True
+    updated = main_window.library_books()[0]
+    assert updated.book_id == record.book_id
+    assert updated.title == record.title
+    assert updated.path == str(moved)
+    assert "файл не найден" not in main_window.recent_books_list.item(0).text()
+
+    # Файл с другим содержимым перепривязку отклоняет.
+    other = tmp_path / "other.txt"
+    other.write_text(TXT_TWO, encoding="utf-8")
+    assert main_window.relink_missing_book(updated, other) is False
+    assert main_window.library_books()[0].path == str(moved)
+
+
+def test_auto_relink_searches_known_folders(main_window, tmp_path):
+    # Книга жила в папке A, переехала в подпапку A/sub: известная папка
+    # A находится из соседних записей библиотеки.
+    home_dir = tmp_path / "library"
+    home_dir.mkdir()
+    book = home_dir / "book.txt"
+    book.write_text(TXT_ONE, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    record = main_window.library_books()[0]
+
+    sub = home_dir / "sub"
+    sub.mkdir()
+    moved = sub / "book2.txt"
+    book.rename(moved)
+
+    assert main_window._find_and_relink_missing(record) is True
+    assert main_window.library_books()[0].path == str(moved)
+
+
+def test_generated_cover_for_txt_without_cover(main_window, tmp_path):
+    book = tmp_path / "master.txt"
+    book.write_text(TXT_ONE, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    record = main_window.library_books()[0]
+    assert not record.cover  # у txt встроенной обложки нет
+
+    pixmap = main_window._placeholder_cover(record)
+    assert pixmap.width() == 96 and pixmap.height() == 136
+    # Фон + белый текст/рамка: больше одного цвета и есть светлые пиксели.
+    colors = pixmap.toImage().pixelColor
+    fill = colors(48, 10)
+    assert (fill.red(), fill.green(), fill.blue()) != (255, 255, 255)
+    found_light = any(
+        colors(x, y).red() > 240
+        for x in range(96)
+        for y in range(136)
+        if (x, y) != (48, 10)
+    )
+    assert found_light  # название/рамка нарисованы белым
+    icon = main_window.recent_books_list.item(0).icon()
+    assert not icon.isNull()

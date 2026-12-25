@@ -215,3 +215,46 @@ def test_store_collection_set_preserve_and_clear(tmp_path):
     assert cleared.collection == ""
     assert store.collections() == []
     assert store.set_collection("нет-такого", "X") is None
+
+
+# --- перепривязка пропавшей книги -------------------------------------------
+
+
+def test_find_file_by_book_id_in_known_folders(tmp_path):
+    from book_analyzer.core import book_id_for_bytes, find_file_by_book_id
+
+    data = b"some book bytes"
+    book_id = book_id_for_bytes(data)
+    nested = tmp_path / "sub" / "deep"
+    nested.mkdir(parents=True)
+    moved = nested / "renamed.txt"
+    moved.write_bytes(data)
+    (tmp_path / "other.txt").write_bytes(b"other")
+
+    assert find_file_by_book_id(book_id, [tmp_path]) == moved
+    assert find_file_by_book_id("0" * 64, [tmp_path]) is None
+    assert find_file_by_book_id("", [tmp_path]) is None
+    assert find_file_by_book_id(book_id, [tmp_path / "missing"]) is None
+    # Предохранитель по числу осмотренных файлов.
+    assert find_file_by_book_id(book_id, [tmp_path], max_files=1) is None
+
+
+def test_update_path_preserves_metadata(tmp_path):
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    record = build_record(
+        book_id="abc", path="/old/book.epub", title="Книга", author="Автор",
+        format="epub", chapters=3, words=100, size_bytes=42,
+        now="2026-01-01T00:00:00+00:00",
+    )
+    record = store.upsert(record, now="2026-01-01T00:00:00+00:00")
+    store.set_collection("abc", "Классика")
+
+    updated = store.update_path("abc", "/new place/book.epub")
+
+    assert updated is not None
+    assert updated.path.lower().endswith("book.epub")
+    assert updated.book_id == "abc"
+    assert updated.title == "Книга"
+    assert updated.collection == "Классика"
+    assert store.get("abc") == updated
+    assert store.update_path("missing", "/x") is None
