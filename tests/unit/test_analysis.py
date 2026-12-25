@@ -17,7 +17,6 @@ from book_analyzer.core import (
     water_percentage,
 )
 
-
 # --- Общие данные ------------------------------------------------------------
 
 
@@ -106,7 +105,7 @@ def test_longest_sentences_filters_and_sorts():
     result = longest_sentences(chapters)
     # «Коротко.» отсечено (<=15 символов), «Заголовок раздела:» — на «:».
     assert [s.chapter_title for s in result] == ["Глава 2", "Глава 1"]
-    assert result[1].word_count == len("Это очень длинное предложение которое точно пройдёт фильтр.".split())
+    assert result[1].word_count == len(["Это", "очень", "длинное", "предложение", "которое", "точно", "пройдёт", "фильтр."])
 
 
 def test_sentence_preview_truncates_at_60():

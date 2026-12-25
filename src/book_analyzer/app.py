@@ -1,19 +1,29 @@
-"""Точка входа будущего PySide6-приложения.
-
-Фаза 1 (core): графического интерфейса ещё нет, поэтому ``main`` честно
-сообщает об этом и указывает на работающую legacy-версию. Фаза 2 заменит
-тело на запуск ``ui.main_window``.
-"""
+"""Точка входа PySide6-приложения BookAnalyzer."""
 
 from __future__ import annotations
 
+import sys
 
-def main() -> int:
-    print(
-        "BookAnalyzer: PySide6-интерфейс ещё в разработке (фаза 1 — ядро).\n"
-        "Пока используйте legacy-версию: python legacy/book_analyzer.py"
-    )
-    return 0
+from PySide6.QtWidgets import QApplication
+
+from book_analyzer.config import ConfigManager
+from book_analyzer.ui.main_window import MainWindow
+
+
+def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
+    """Создать QApplication и главное окно (для тестов и ``main``)."""
+    app = QApplication(argv if argv is not None else sys.argv)
+    app.setApplicationName("BookAnalyzer")
+    app.setOrganizationName("AnfieldCorsair")
+    config = ConfigManager()
+    window = MainWindow(config)
+    return app, window
+
+
+def main(argv: list[str] | None = None) -> int:
+    app, window = create_app(argv)
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":

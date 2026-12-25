@@ -81,7 +81,7 @@ class ConfigManager:
                     loaded = json.load(fh)
                 if isinstance(loaded, dict):
                     self.config.update(loaded)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 -- как в legacy: битый конфиг не должен ронять приложение
                 pass
         else:
             self.save_config()
@@ -90,7 +90,7 @@ class ConfigManager:
         try:
             with self.path.open("w", encoding="utf-8") as fh:
                 json.dump(self.config, fh, indent=4, ensure_ascii=False)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 -- как в legacy: ошибка записи не должна ронять приложение
             pass
 
     def get_colors(self) -> dict[str, str]:
