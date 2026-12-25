@@ -4,17 +4,31 @@
 
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -25,13 +39,25 @@ from PySide6.QtWidgets import (
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    BookRecord,
     Chapter,
+    LoadedBook,
     basic_stats,
+    book_id_for_path,
+    build_record,
+    extract_cover,
     format_int,
     format_reading_time,
-    read_book_full,
+    read_book_full_detailed,
     split_chapters,
 )
+from book_analyzer.core.library import utc_now_iso
+from book_analyzer.library_store import LibraryStore
+
+logger = logging.getLogger(__name__)
+
+# Цвета «корешков»-заглушек для книг без обложки (палитра тёмная, текст белый).
+_PLACEHOLDER_COLORS = ("#5b7553", "#7a5c48", "#4f6d7a", "#6d5a7a", "#7a6a3f", "#54687f")
 from book_analyzer.ui.analytics_window import AnalyticsWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
@@ -52,6 +78,11 @@ class MainWindow(QMainWindow):
         self._book_chapters: list[Chapter] | None = None
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
+        # Библиотека поверх недавних: метаданные по book_id + обложки;
+        # старые recent_books/book_meta сидируются в стор один раз.
+        self._library = LibraryStore(config.library_path, config.covers_dir)
+        self._library_seeded = False
+        self._cover_pixmaps: dict[str, QPixmap | None] = {}
         # Кэш закрытой аналитики для той же книги: вкладки уже посчитаны,
         # пересчитывать с нуля при каждом открытии не нужно.
         self._analytics_cache: tuple[tuple, AnalyticsWindow] | None = None
@@ -99,17 +130,55 @@ class MainWindow(QMainWindow):
         file_layout.addWidget(self.filename_label)
         layout.addWidget(file_group)
 
-        recent_group = QGroupBox("Недавние книги (двойной клик — открыть)")
-        recent_layout = QVBoxLayout(recent_group)
+        library_group = QGroupBox("Библиотека (двойной клик — открыть)")
+        library_layout = QVBoxLayout(library_group)
+        library_controls = QHBoxLayout()
+        self.library_search_edit = QLineEdit()
+        self.library_search_edit.setObjectName("librarySearchEdit")
+        self.library_search_edit.setPlaceholderText("Поиск по названию, автору, пути…")
+        self.library_search_edit.textChanged.connect(
+            lambda _text: self._refresh_recent_books()
+        )
+        library_controls.addWidget(self.library_search_edit)
+        self.library_sort_combo = QComboBox()
+        self.library_sort_combo.setObjectName("librarySortCombo")
+        for caption, order in (
+            ("Сначала недавние", "recent"),
+            ("По названию", "title"),
+            ("По автору", "author"),
+        ):
+            self.library_sort_combo.addItem(caption, order)
+        self.library_sort_combo.currentIndexChanged.connect(
+            lambda _index: self._refresh_recent_books()
+        )
+        library_controls.addWidget(self.library_sort_combo)
+        library_layout.addLayout(library_controls)
+
         self.recent_books_list = QListWidget()
-        self.recent_books_list.setObjectName("recentBooksList")
-        self.recent_books_list.setMinimumHeight(110)
-        self.recent_books_list.setMaximumHeight(170)
+        self.recent_books_list.setObjectName("libraryList")
+        self.recent_books_list.setViewMode(QListWidget.ViewMode.IconMode)
+        self.recent_books_list.setMovement(QListWidget.Movement.Static)
+        self.recent_books_list.setWrapping(True)
+        self.recent_books_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.recent_books_list.setIconSize(QSize(96, 136))
+        self.recent_books_list.setGridSize(QSize(198, 238))
+        self.recent_books_list.setMinimumHeight(238)
+        self.recent_books_list.setMaximumHeight(238)
+        self.recent_books_list.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.recent_books_list.customContextMenuRequested.connect(
+            self._on_library_context_menu
+        )
         self.recent_books_list.itemDoubleClicked.connect(
             self._on_recent_double_clicked
         )
-        recent_layout.addWidget(self.recent_books_list)
-        layout.addWidget(recent_group)
+        library_layout.addWidget(self.recent_books_list)
+        self.library_empty_label = QLabel("Библиотека пуста — загрузите книгу")
+        self.library_empty_label.setObjectName("libraryEmptyLabel")
+        self.library_empty_label.setVisible(False)
+        library_layout.addWidget(self.library_empty_label)
+        layout.addWidget(library_group)
 
         stats_group = QGroupBox("Статистика")
         stats_layout = QVBoxLayout(stats_group)
@@ -168,11 +237,11 @@ class MainWindow(QMainWindow):
     def load_book(self, path: str | Path) -> bool:
         """Загрузить книгу с диска (.txt/.epub); False при ошибке чтения."""
         try:
-            text, chapters = read_book_full(path)
+            loaded = read_book_full_detailed(path)
         except Exception as exc:  # noqa: BLE001 -legacy показывал текст ошибки
             QMessageBox.critical(self, "Ошибка", str(exc))
             return False
-        self.load_text(text, str(path), chapters=chapters)
+        self.load_text(loaded.text, str(path), chapters=loaded.chapters, loaded=loaded)
         return True
 
     def load_text(
@@ -181,6 +250,9 @@ class MainWindow(QMainWindow):
         filepath: str | None = None,
         record_recent: bool = True,
         chapters: list[Chapter] | None = None,
+        *,
+        loaded: LoadedBook | None = None,
+        record_library: bool = True,
     ) -> None:
         """Установить текст книги (для тестовой загрузки без диалога файла)."""
         self._text = text
@@ -198,14 +270,23 @@ class MainWindow(QMainWindow):
         self._refresh_bookmark_button()
         if filepath:
             self.statusBar().showMessage(f"Загружено: {Path(filepath).name}")
+            keyword = str(self._config.get("keyword") or "глава")
+            chapters_count = (
+                len(self._book_chapters)
+                if self._book_chapters
+                else len(split_chapters(text, keyword))
+            )
             if record_recent:
-                keyword = str(self._config.get("keyword") or "глава")
                 self._record_recent_book(
+                    filepath, chapters=chapters_count, words=stats.words
+                )
+            if record_library:
+                self._upsert_library_book(
                     filepath,
-                    chapters=len(self._book_chapters)
-                    if self._book_chapters
-                    else len(split_chapters(text, keyword)),
+                    text=text,
                     words=stats.words,
+                    chapters_count=chapters_count,
+                    loaded=loaded,
                 )
 
     def _refresh_bookmark_button(self) -> None:
@@ -234,31 +315,304 @@ class MainWindow(QMainWindow):
         self._config.set_many(values)
         self._refresh_recent_books()
 
-    def _refresh_recent_books(self) -> None:
-        if not hasattr(self, "recent_books_list"):
+    # --- Библиотека ------------------------------------------------------------
+
+    def _seed_library_from_recent(self) -> None:
+        """Один раз перенести недавние книги (``recent_books``) в библиотеку.
+
+        Работает только при пустом сторе; книги читаются подробно
+        (метаданные + обложка из того же чтения), отсутствующие файлы
+        пропускаются. Порядок недавних сохраняется штампами открытия.
+        """
+        if self._library_seeded:
             return
-        self.recent_books_list.clear()
+        self._library_seeded = True
+        if self._library.list_books():
+            return
         recent = self._config.get("recent_books")
         if not isinstance(recent, list):
             return
-        meta = self._config.get("book_meta")
-        meta = meta if isinstance(meta, dict) else {}
+        keyword = str(self._config.get("keyword") or "глава")
+        base = datetime.now(timezone.utc)
+        seeded = 0
+        changed = False
         for path in recent:
-            if not isinstance(path, str):
+            if not isinstance(path, str) or not Path(path).is_file():
                 continue
-            label = Path(path).name or path
-            bookmark = self._config.get_bookmark(path)
-            entry = meta.get(path)
-            if bookmark and isinstance(entry, dict) and entry.get("chapters"):
+            try:
+                loaded = read_book_full_detailed(path)
+            except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует остальных
+                logger.warning("Не удалось сидировать книгу %s в библиотеку: %s", path, exc)
+                continue
+            chapters_count = (
+                len(loaded.chapters)
+                if loaded.chapters
+                else len(split_chapters(loaded.text, keyword))
+            )
+            record = build_record(
+                book_id=loaded.book_id,
+                path=path,
+                title=loaded.title,
+                author=loaded.author,
+                format=loaded.format,
+                chapters=chapters_count,
+                words=basic_stats(loaded.text).words,
+                size_bytes=loaded.size_bytes,
+                text=loaded.text,
+                now=utc_now_iso(base - timedelta(minutes=seeded)),
+            )
+            self._library.upsert(record, cover_data=loaded.cover, save=False)
+            seeded += 1
+            changed = True
+        if changed:
+            self._library.save()
+
+    def _upsert_library_book(
+        self,
+        filepath: str,
+        *,
+        text: str,
+        words: int,
+        chapters_count: int,
+        loaded: LoadedBook | None,
+    ) -> None:
+        """Занести/обновить книгу в библиотеке (best effort, UI не роняем)."""
+        try:
+            if loaded is not None:
+                book_id = loaded.book_id
+                title, author, fmt = loaded.title, loaded.author, loaded.format
+                size_bytes = loaded.size_bytes
+                cover_data = loaded.cover
+            else:
+                path = Path(filepath)
+                if not path.is_file():
+                    return  # тестовая загрузка несуществующего пути — не карточка
+                book_id = book_id_for_path(path)
+                if not book_id:
+                    return
+                title, author = "", ""
+                fmt = "epub" if path.suffix.casefold() == ".epub" else "txt"
                 try:
-                    chapter = int(bookmark.get("chapter", 0)) + 1
-                    label += f" — глава {chapter} из {entry['chapters']}"
+                    size_bytes = path.stat().st_size
+                except OSError:
+                    size_bytes = 0
+                cover_data = None
+                if fmt == "epub":
+                    try:
+                        cover_data = extract_cover(path.read_bytes())
+                    except OSError:
+                        cover_data = None
+            record = build_record(
+                book_id=book_id,
+                path=filepath,
+                title=title,
+                author=author,
+                format=fmt,
+                chapters=chapters_count,
+                words=words,
+                size_bytes=size_bytes,
+                text=text,
+            )
+            merged = self._library.upsert(record, cover_data=cover_data)
+            self._cover_pixmaps.pop(merged.cover, None)
+            if self._library.last_save_error:
+                self.statusBar().showMessage(
+                    f"Библиотека не сохранена: {self._library.last_save_error}", 8000
+                )
+        except Exception as exc:  # noqa: BLE001 - библиотека не должна мешать чтению
+            logger.warning("Не удалось занести книгу в библиотеку: %s", exc)
+            self.statusBar().showMessage(f"Библиотека: {exc}", 5000)
+        self._refresh_recent_books()
+
+    def remove_from_library(self, path: str | Path) -> bool:
+        """Убрать книгу из библиотеки и недавних (файл и закладки не трогаем)."""
+        record = self._library.find_by_path(path)
+        keys = {str(path)}
+        if record is not None:
+            keys.add(record.path)
+            self._library.remove(record.book_id)
+            self._cover_pixmaps.pop(record.cover, None)
+        recent = self._config.get("recent_books")
+        remaining = (
+            [p for p in recent if p not in keys] if isinstance(recent, list) else []
+        )
+        meta = self._config.get("book_meta")
+        book_meta = (
+            {k: v for k, v in meta.items() if k not in keys}
+            if isinstance(meta, dict)
+            else {}
+        )
+        values: dict[str, object] = {
+            "recent_books": remaining,
+            "book_meta": book_meta,
+        }
+        if str(self._config.get("last_book") or "") in keys:
+            values["last_book"] = None
+        self._config.set_many(values)
+        self._refresh_recent_books()
+        return record is not None
+
+    def _cover_pixmap(self, record: BookRecord) -> QPixmap | None:
+        if not record.cover:
+            return None
+        if record.cover not in self._cover_pixmaps:
+            path = self._library.cover_path(record)
+            pixmap = QPixmap(str(path)) if path else QPixmap()
+            self._cover_pixmaps[record.cover] = (
+                None
+                if pixmap.isNull()
+                else pixmap.scaled(
+                    96,
+                    136,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        return self._cover_pixmaps[record.cover]
+
+    def _placeholder_cover(self, record: BookRecord) -> QPixmap:
+        """«Корешок» без обложки: цвет по хэшу книги, инициалы и формат."""
+        pixmap = QPixmap(96, 136)
+        seed = sum((record.book_id or record.title).encode("utf-8", "ignore"))
+        pixmap.fill(QColor(_PLACEHOLDER_COLORS[seed % len(_PLACEHOLDER_COLORS)]))
+        initials = "".join(
+            word[0] for word in record.title.split() if word[:1].isalnum()
+        )[:2].upper() or "?"
+        painter = QPainter(pixmap)
+        try:
+            painter.setPen(QColor("#ffffff"))
+            font = QFont(painter.font())
+            font.setPointSize(26)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, initials)
+            small = QFont(painter.font())
+            small.setPointSize(10)
+            painter.setFont(small)
+            painter.drawText(
+                pixmap.rect(), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,
+                record.format.upper(),
+            )
+        finally:
+            painter.end()
+        return pixmap
+
+    def _cover_icon(self, record: BookRecord) -> QIcon:
+        pixmap = self._cover_pixmap(record)
+        return QIcon(pixmap if pixmap is not None else self._placeholder_cover(record))
+
+    def _elided(self, text: str, width: int = 182) -> str:
+        metrics = QFontMetrics(self.recent_books_list.font())
+        return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+
+    def _library_item_text(self, record: BookRecord) -> str:
+        lines = [self._elided(record.title or Path(record.path).name)]
+        if record.author:
+            lines.append(self._elided(record.author))
+        bookmark = self._config.get_bookmark(record.path)
+        if bookmark:
+            try:
+                chapter = int(bookmark.get("chapter", 0)) + 1
+            except (TypeError, ValueError):
+                chapter = 1
+            progress = f"глава {chapter} из {record.chapters}" if record.chapters else f"глава {chapter}"
+            if record.chapters:
+                try:
+                    yview = float(bookmark.get("yview", 0.0))
                 except (TypeError, ValueError):
-                    pass
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, path)
-            item.setToolTip(path)
+                    yview = 0.0
+                percent = round((chapter - 1 + max(0.0, min(1.0, yview))) / record.chapters * 100)
+                progress += f" · {max(0, min(100, percent))}%"
+            lines.append(progress)
+        meta_bits = [record.format.upper()]
+        if record.chapters:
+            meta_bits.append(f"глав: {record.chapters}")
+        if record.words:
+            meta_bits.append(f"слов: {format_int(record.words)}")
+        lines.append(" · ".join(meta_bits))
+        if not Path(record.path).is_file():
+            lines.append("файл не найден")
+        return "\n".join(lines)
+
+    def _refresh_recent_books(self) -> None:
+        """Пересобрать карточки библиотеки (имя сохранено для совместимости)."""
+        if not hasattr(self, "recent_books_list"):
+            return
+        self._seed_library_from_recent()
+        selected_path = None
+        current = self.recent_books_list.currentItem()
+        if current is not None:
+            selected_path = current.data(Qt.ItemDataRole.UserRole)
+        self.recent_books_list.clear()
+
+        order = "recent"
+        combo = getattr(self, "library_sort_combo", None)
+        if combo is not None:
+            order = str(combo.currentData() or "recent")
+        query = ""
+        search = getattr(self, "library_search_edit", None)
+        if search is not None:
+            query = search.text().strip().casefold()
+        records = self._library.list_books(order)
+        shown = 0
+        for record in records:
+            if query and query not in (
+                f"{record.title} {record.author} {record.path}".casefold()
+            ):
+                continue
+            item = QListWidgetItem(self._library_item_text(record))
+            item.setIcon(self._cover_icon(record))
+            item.setData(Qt.ItemDataRole.UserRole, record.path)
+            item.setData(Qt.ItemDataRole.UserRole + 1, record.book_id)
+            item.setToolTip("\n".join(p for p in (record.title, record.author, record.path) if p))
+            if not Path(record.path).is_file():
+                item.setForeground(QColor("#8a8a8a"))
             self.recent_books_list.addItem(item)
+            if selected_path == record.path:
+                self.recent_books_list.setCurrentItem(item)
+            shown += 1
+        empty_label = getattr(self, "library_empty_label", None)
+        if empty_label is not None:
+            if not records:
+                empty_label.setText("Библиотека пуста — загрузите книгу")
+                empty_label.setVisible(True)
+            elif shown == 0:
+                empty_label.setText("Ничего не найдено по запросу")
+                empty_label.setVisible(True)
+            else:
+                empty_label.setVisible(False)
+
+    def _on_library_context_menu(self, position) -> None:
+        item = self.recent_books_list.itemAt(position)
+        if item is None:
+            return
+        path = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if not path:
+            return
+        menu = QMenu(self)
+        open_action = menu.addAction("Открыть")
+        resume_action = None
+        if self._config.get_bookmark(path):
+            resume_action = menu.addAction("Продолжить с закладки")
+        folder_action = None
+        if Path(path).parent.is_dir():
+            folder_action = menu.addAction("Открыть папку с книгой")
+        menu.addSeparator()
+        remove_action = menu.addAction("Убрать из библиотеки")
+        chosen = menu.exec(self.recent_books_list.viewport().mapToGlobal(position))
+        if chosen is open_action:
+            self.open_recent_book(path)
+        elif resume_action is not None and chosen is resume_action:
+            if self.load_book(path):
+                self.open_bookmark()
+        elif folder_action is not None and chosen is folder_action:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+        elif chosen is remove_action:
+            self.remove_from_library(path)
+
+    def library_books(self, order: str = "recent") -> list[BookRecord]:
+        """Записи библиотеки в порядке сортировки (свежие — первыми)."""
+        return self._library.list_books(order)
 
     def recent_book_paths(self) -> list[str]:
         paths: list[str] = []
@@ -291,10 +645,12 @@ class MainWindow(QMainWindow):
         if not isinstance(last, str) or not Path(last).is_file():
             return
         try:
-            text, chapters = read_book_full(last)
+            loaded = read_book_full_detailed(last)
         except Exception:  # noqa: BLE001 - автозагрузка не должна ронять старт
             return
-        self.load_text(text, last, record_recent=False, chapters=chapters)
+        self.load_text(
+            loaded.text, last, record_recent=False, chapters=loaded.chapters, loaded=loaded
+        )
         if self._config.get_bookmark(last):
             self.open_bookmark()
 

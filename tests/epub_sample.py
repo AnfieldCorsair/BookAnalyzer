@@ -33,8 +33,13 @@ def make_epub_bytes(
     author: str = "Автор Тестов",
     linear_no: set[str] | None = None,
     extra_files: dict[str, bytes] | None = None,
+    cover: tuple[str, bytes, str] | None = None,
 ) -> bytes:
-    """EPUB из документов ``{путь внутри OPF/: xhtml}``; spine — по умолчанию все."""
+    """EPUB из документов ``{путь внутри OPF/: xhtml}``; spine — по умолчанию все.
+
+    ``cover=(href внутри OPF/, байты, media-type)`` добавляет в манифест
+    item обложки (``properties="cover-image"``) и сам файл в архив.
+    """
     linear_no = linear_no or set()
     spine_order = spine_order or list(documents)
     items = []
@@ -43,6 +48,12 @@ def make_epub_bytes(
         items.append(
             f'    <item id="doc{index}" href="{path}" '
             f'media-type="application/xhtml+xml"/>'
+        )
+    if cover is not None:
+        cover_href, _cover_bytes, cover_media = cover
+        items.append(
+            f'    <item id="cover-image" href="{cover_href}" '
+            f'media-type="{cover_media}" properties="cover-image"/>'
         )
     for path in spine_order:
         index = list(documents).index(path) + 1
@@ -74,6 +85,9 @@ def make_epub_bytes(
         archive.writestr("OPF/content.opf", opf)
         for path, content in documents.items():
             archive.writestr(f"OPF/{path}", content)
+        if cover is not None:
+            cover_href, cover_bytes, _cover_media = cover
+            archive.writestr(f"OPF/{cover_href}", cover_bytes)
         for path, content in (extra_files or {}).items():
             archive.writestr(path, content)
     return buffer.getvalue()

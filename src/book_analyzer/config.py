@@ -135,6 +135,16 @@ class ConfigManager:
         """Файл заметок рядом с ``config.json`` (см. annotations_store)."""
         return self.path.parent / "annotations.json"
 
+    @property
+    def library_path(self) -> Path:
+        """Файл библиотеки книг рядом с ``config.json`` (см. library_store)."""
+        return self.path.parent / "library.json"
+
+    @property
+    def covers_dir(self) -> Path:
+        """Папка файлов обложек библиотеки рядом с ``config.json``."""
+        return self.path.parent / "covers"
+
     def load_config(self) -> None:
         if self.path.exists():
             try:

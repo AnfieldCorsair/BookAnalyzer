@@ -24,6 +24,8 @@ from .models import Chapter
 
 # Суммарный распакованный размер разумной книги; защита от zip-бомб.
 MAX_EPUB_UNPACKED_SIZE = 256 * 1024 * 1024
+# Обложка крупнее — не картинка книги, а что-то постороннее; не тащим в библиотеку.
+MAX_COVER_SIZE = 10 * 1024 * 1024
 _TEXT_MEDIA_TYPES = {
     "application/xhtml+xml",
     "text/html",
@@ -290,3 +292,94 @@ def parse_epub(data: bytes) -> EpubBook:
 def epub_to_text(book: EpubBook) -> str:
     """Склеить главы в единый текст (для статистики/аналитики)."""
     return "\n\n".join(f"{c.title}\n\n{c.content}" for c in book.chapters)
+
+
+def _cover_href(opf_raw: bytes) -> tuple[str, str] | None:
+    """(href, media-type) обложки из OPF либо None.
+
+    Порядок эвристик: стандартное ``properties="cover-image"`` (EPUB 3),
+    затем item с id, начинающимся с ``cover``, затем картинка манифеста,
+    в имени файла которой есть ``cover``.
+    """
+    try:
+        root = ElementTree.fromstring(opf_raw)
+    except ElementTree.ParseError:
+        return None
+    items: list[tuple[str, str, str, str]] = []  # id, href, media-type, properties
+    for element in root.iter():
+        if _local(element.tag) != "item":
+            continue
+        href = element.get("href")
+        if not href:
+            continue
+        items.append(
+            (
+                element.get("id", ""),
+                href,
+                element.get("media-type", ""),
+                element.get("properties", ""),
+            )
+        )
+    for _id, href, media_type, properties in items:
+        if "cover-image" in properties.lower().split():
+            return href, media_type
+    for item_id, href, media_type, _props in items:
+        if item_id.lower().startswith("cover"):
+            return href, media_type
+    for _id, href, media_type, _props in items:
+        basename = posixpath.basename(href.split("#", 1)[0]).lower()
+        if "cover" in basename:
+            return href, media_type
+    return None
+
+
+def extract_cover(data: bytes) -> tuple[bytes, str] | None:
+    """Байты обложки EPUB и её media-type; None, если обложки нет.
+
+    Никогда не падает (битый архив, DRM, нет OPF) — обложка только
+    украшение карточки библиотеки и не должна мешать открытию книги.
+    """
+    if not is_epub_bytes(data):
+        return None
+    try:
+        archive = zipfile.ZipFile(BytesIO(data))
+    except zipfile.BadZipFile:
+        return None
+    infos = archive.infolist()
+    names = {posixpath.normpath(info.filename): info for info in infos}
+    if "META-INF/encryption.xml" in names:
+        return None
+    try:
+        opf_path = _find_opf_path(archive, {name: name for name in names})
+        opf_raw = archive.read(opf_path)
+    except (EpubError, KeyError, OSError):
+        return None
+    found = _cover_href(opf_raw)
+    if found is None:
+        return None
+    href, media_type = found
+    opf_dir = posixpath.dirname(posixpath.normpath(opf_path))
+    relative = posixpath.normpath(
+        posixpath.join(opf_dir, unquote(href.split("#", 1)[0]))
+    )
+    info = names.get(relative)
+    if info is None or info.file_size > MAX_COVER_SIZE:
+        return None
+    try:
+        cover = archive.read(info.filename)
+    except (KeyError, OSError, RuntimeError):
+        return None
+    if not cover:
+        return None
+    if not media_type:
+        extension = posixpath.splitext(relative)[1].lower()
+        media_type = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+            ".bmp": "image/bmp",
+            ".svg": "image/svg+xml",
+        }.get(extension, "")
+    return cover, media_type

@@ -1,0 +1,177 @@
+"""Библиотека: домен записей, стор, обложки EPUB, подробное чтение."""
+
+import json
+
+import pytest
+from epub_sample import make_epub_bytes, xhtml
+
+from book_analyzer.core import (
+    BookRecord,
+    build_record,
+    extract_cover,
+    guess_title,
+    read_book_full_detailed,
+    sort_records,
+    title_from_filename,
+)
+from book_analyzer.library_store import LibraryStore
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-payload"
+
+
+def epub_with_cover():
+    return make_epub_bytes(
+        {"ch1.xhtml": xhtml("<h1>Глава 1</h1><p>Текст книги.</p>")},
+        title="Моя Электронная Книга",
+        author="Автор Электронный",
+        cover=("cover.jpg", JPEG_BYTES, "image/jpeg"),
+    )
+
+
+# --- домен -------------------------------------------------------------------
+
+
+def test_record_roundtrip_and_strict_from_dict():
+    record = build_record(
+        book_id="abc", path="/books/x.epub", title="Книга", author="Автор",
+        format="epub", chapters=3, words=100, size_bytes=42,
+        now="2026-01-01T00:00:00+00:00",
+    )
+    assert BookRecord.from_dict(record.to_dict()) == record
+    with pytest.raises(ValueError):
+        BookRecord.from_dict({"path": "/x"})
+    with pytest.raises(TypeError):
+        BookRecord.from_dict({"book_id": "a", "path": "/x", "chapters": "много"})
+    with pytest.raises(TypeError):
+        BookRecord.from_dict({"book_id": "a", "path": "/x", "words": True})
+
+
+def test_guess_title_and_filename():
+    assert guess_title("Мастер и Маргарита\nГлава 1\nОн шёл.", "fb") == "Мастер и Маргарита"
+    assert guess_title("Глава 1\nОн шёл молча по улице.", "fb") == "fb"
+    assert guess_title("Он шёл молча по улице.", "fb") == "fb"  # проза с точкой
+    assert title_from_filename("my_great-book.epub") == "my great book"
+
+
+def test_build_record_title_fallback_and_sorting():
+    record = build_record(book_id="id", path="/books/my-book.txt", text="Глава 1\nТекст.")
+    assert record.title == "my book"
+    records = [
+        build_record(book_id="1", path="/a.txt", title="Бета", author="Яков",
+                     now="2026-01-02T00:00:00+00:00"),
+        build_record(book_id="2", path="/b.txt", title="Альфа", author="Анна",
+                     now="2026-01-03T00:00:00+00:00"),
+        build_record(book_id="3", path="/c.txt", title="Гамма",
+                     now="2026-01-01T00:00:00+00:00"),
+    ]
+    assert [r.book_id for r in sort_records(records, "recent")] == ["2", "1", "3"]
+    assert [r.book_id for r in sort_records(records, "title")] == ["2", "1", "3"]
+    # Без автора — в конец сортировки по автору.
+    assert [r.book_id for r in sort_records(records, "author")] == ["2", "1", "3"]
+
+
+# --- стор --------------------------------------------------------------------
+
+
+def _record(book_id="id1", path="/books/a.txt", **kw):
+    return build_record(book_id=book_id, path=path, title="Книга", now="2026-01-01T00:00:00+00:00", **kw)
+
+
+def test_store_upsert_dedup_by_book_id_and_path(tmp_path):
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    store.upsert(_record())
+    # Тот же book_id, другой путь (книгу перенесли) — одна запись, новый путь.
+    moved = store.upsert(
+        _record(path="/books/moved/a.txt"), now="2026-01-02T00:00:00+00:00"
+    )
+    assert len(store.list_books()) == 1
+    assert moved.path == "/books/moved/a.txt"
+    assert moved.added_at.startswith("2026-01-01")
+    assert moved.last_opened_at.startswith("2026-01-02")
+    # Новый book_id по тому же пути (файл изменился) — заменяет, а не дублирует.
+    store.upsert(_record(book_id="id2", path="/books/moved/a.txt"))
+    assert [r.book_id for r in store.list_books()] == ["id2"]
+    # Перезачитанное с диска состояние совпадает.
+    reloaded = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    assert [r.book_id for r in reloaded.list_books()] == ["id2"]
+
+
+def test_store_cover_write_and_remove(tmp_path):
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    saved = store.upsert(_record(), cover_data=(JPEG_BYTES, "image/jpeg"))
+    assert saved.cover == "id1.jpg"
+    assert (tmp_path / "covers" / "id1.jpg").read_bytes() == JPEG_BYTES
+    # SVG QPixmap не покажет — стор отказывается, книга остаётся без обложки.
+    svg_only = store.upsert(
+        _record(book_id="id2", path="/books/b.epub"), cover_data=(b"<svg/>", "image/svg+xml")
+    )
+    assert svg_only.cover == ""
+    # Повторный upsert той же книги без байтов обложки её не стирает.
+    reopened = store.upsert(_record())
+    assert reopened.cover == "id1.jpg"
+    assert store.remove("id1") is True
+    assert not (tmp_path / "covers" / "id1.jpg").exists()
+    assert store.get("id1") is None
+
+
+def test_store_tolerates_corrupt_entries_and_backs_up(tmp_path):
+    path = tmp_path / "library.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "books": [
+                    _record().to_dict(),
+                    {"битая": True},
+                    "мусор",
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    store = LibraryStore(path, tmp_path / "covers")
+    assert [r.book_id for r in store.list_books()] == ["id1"]
+    store.upsert(_record(book_id="id2", path="/books/b.txt"))
+    backup = tmp_path / "library.json.bak"
+    assert backup.exists()
+    assert "битая" in backup.read_text(encoding="utf-8")
+
+
+def test_store_rejects_future_version_but_backs_up(tmp_path):
+    path = tmp_path / "library.json"
+    path.write_text('{"version": 99, "books": []}', encoding="utf-8")
+    store = LibraryStore(path, tmp_path / "covers")
+    assert store.list_books() == []
+    store.upsert(_record())
+    assert (tmp_path / "library.json.bak").exists()
+
+
+# --- EPUB-обложки и подробное чтение -----------------------------------------
+
+
+def test_extract_cover_from_epub():
+    assert extract_cover(epub_with_cover()) == (JPEG_BYTES, "image/jpeg")
+    no_cover = make_epub_bytes({"ch1.xhtml": xhtml("<p>Текст</p>")})
+    assert extract_cover(no_cover) is None
+    assert extract_cover(b"not an archive") is None
+
+
+def test_read_book_full_detailed_epub_and_txt(tmp_path):
+    epub_path = tmp_path / "book.epub"
+    epub_path.write_bytes(epub_with_cover())
+    loaded = read_book_full_detailed(epub_path)
+    assert loaded.format == "epub"
+    assert loaded.title == "Моя Электронная Книга"
+    assert loaded.author == "Автор Электронный"
+    assert loaded.cover == (JPEG_BYTES, "image/jpeg")
+    assert loaded.book_id and loaded.size_bytes == epub_path.stat().st_size
+    assert loaded.chapters and len(loaded.chapters) == 1
+
+    txt_path = tmp_path / "book.txt"
+    txt_path.write_text("Глава 1\nТекст книги.", encoding="utf-8")
+    loaded_txt = read_book_full_detailed(txt_path)
+    assert loaded_txt.format == "txt"
+    assert loaded_txt.chapters is None
+    assert loaded_txt.title == "" and loaded_txt.cover is None
+    assert loaded_txt.book_id != loaded.book_id
