@@ -1,14 +1,25 @@
 # SPDX-License-Identifier: LicenseRef-MITNC-1.1
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
-"""Чтение книг: декодирование UTF-8 с fallback на CP1251 (как в legacy)."""
+"""Чтение книг: .txt (UTF-8 с fallback на CP1251, как в legacy) и .epub."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from .epub import EpubError, epub_to_text, is_epub_bytes, parse_epub
+from .models import Chapter
+
+__all__ = [
+    "EpubError",
+    "decode_book_bytes",
+    "read_book",
+    "read_book_bytes",
+    "read_book_full",
+]
+
 
 def decode_book_bytes(data: bytes) -> str:
-    """Декодировать байты книги: сначала UTF-8, при ошибке — CP1251.
+    """Декодировать байты текстовой книги: UTF-8, при ошибке — CP1251.
 
     Используется ``utf-8-sig``: BOM в начале UTF-8 файла срезается
     (legacy читал с ``utf-8`` и оставлял ``\\ufeff`` — из-за этого
@@ -20,6 +31,26 @@ def decode_book_bytes(data: bytes) -> str:
         return data.decode("cp1251")
 
 
+def read_book_bytes(data: bytes) -> str:
+    """Текст из байтов любого поддерживаемого формата (.txt или .epub)."""
+    if is_epub_bytes(data):
+        return epub_to_text(parse_epub(data))
+    return decode_book_bytes(data)
+
+
 def read_book(path: str | Path) -> str:
-    """Прочитать .txt-книгу с диска (UTF-8 → CP1251)."""
-    return decode_book_bytes(Path(path).read_bytes())
+    """Прочитать книгу с диска (.txt: UTF-8 → CP1251; .epub: главы склеены)."""
+    return read_book_bytes(Path(path).read_bytes())
+
+
+def read_book_full(path: str | Path) -> tuple[str, list[Chapter] | None]:
+    """(текст, главы-or-None) одним чтением файла.
+
+    Для EPUB главы уже разбиты по spine (``None`` у .txt — их построит
+    обычный ``split_chapters`` по ключевому слову).
+    """
+    data = Path(path).read_bytes()
+    if is_epub_bytes(data):
+        book = parse_epub(data)
+        return epub_to_text(book), list(book.chapters)
+    return decode_book_bytes(data), None
