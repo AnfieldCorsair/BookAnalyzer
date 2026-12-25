@@ -124,6 +124,26 @@ def _write_demo_epub(path: Path) -> None:
         archive.writestr("OPF/cover.jpg", cover_bytes)
 
 
+_DEMO_DOCX_BODY = """<?xml version="1.0" encoding="utf-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+<w:p><w:r><w:t>Отчёт по сигналам</w:t></w:r></w:p>
+<w:p><w:r><w:t>Главный сигнал прозвучал дважды: сигнал утром и сигнал вечером.</w:t></w:r></w:p>
+<w:tbl>
+<w:tr><w:tc><w:p><w:r><w:t>Станция</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Отклик</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>Химик</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>сигнал принят</w:t></w:r></w:p></w:tc></w:tr>
+</w:tbl>
+<w:p><w:r><w:drawing/></w:r></w:p>
+<w:p><w:r><w:t>Подпись к схеме: сигнал в каждом правом верхнем углу.</w:t></w:r></w:p>
+</w:body></w:document>"""
+
+
+def _write_demo_docx(path: Path) -> None:
+    """Минимальный DOCX с таблицей и картинкой — кадр извлечённого документа."""
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", _DEMO_DOCX_BODY)
+
+
 def grab(widget, name: str) -> Path:
     app.processEvents()
     widget.show()
@@ -255,6 +275,33 @@ def main() -> int:
                 grab(epub_reader, "reader-epub.png")
                 epub_reader.annotations_button.setChecked(False)
                 epub_reader.close()
+
+        # Извлечённый документ: DOCX открывается в читалке обычным путём,
+        # таблица свёрнута в строки, картинка — маркером (кадр #24).
+        demo_docx = tmp_path / "Отчёт по сигналам.docx"
+        _write_demo_docx(demo_docx)
+        window.load_extracted_document(demo_docx)  # load_book понимает только txt/epub/fb2
+        docx_reader = window.open_reader()
+        if docx_reader is not None:
+            grab(docx_reader, "reader-document.png")
+            docx_reader.close()
+
+        # Поиск по папке: фоновый потоковый поиск, ждём итоговый сигнал.
+        import time
+
+        folder_window = window.open_folder_search()
+        folder_window.set_folder(tmp_path)
+        folder_window.query_edit.setText("сигнал")
+        finished = {"done": False}
+        folder_window.search_finished.connect(
+            lambda _result: finished.__setitem__("done", True)
+        )
+        folder_window.run_search()
+        deadline = time.time() + 30
+        while not finished["done"] and time.time() < deadline:
+            app.processEvents()
+        grab(folder_window, "folder-search.png")
+        folder_window.close()
 
         window.resize(900, 700)  # аналитика — страница того же окна
         analytics = window.open_analytics()
