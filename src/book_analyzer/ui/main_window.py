@@ -52,6 +52,7 @@ from book_analyzer.core import (
     format_int,
     format_reading_time,
     iter_book_files,
+    parse_fb2,
     read_book_full_detailed,
     split_chapters,
 )
@@ -248,7 +249,7 @@ class MainWindow(QMainWindow):
 
     def open_file_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Открыть книгу", "", "Книги (*.txt *.epub)"
+            self, "Открыть книгу", "", "Книги (*.txt *.epub *.fb2 *.fb2.zip)"
         )
         if path:
             self.load_book(path)
@@ -410,16 +411,25 @@ class MainWindow(QMainWindow):
                 if not book_id:
                     return
                 title, author = "", ""
-                fmt = "epub" if path.suffix.casefold() == ".epub" else "txt"
+                suffix = path.suffix.casefold()
+                if suffix == ".epub":
+                    fmt = "epub"
+                elif suffix == ".fb2" or path.name.casefold().endswith(".fb2.zip"):
+                    fmt = "fb2"
+                else:
+                    fmt = "txt"
                 try:
                     size_bytes = path.stat().st_size
                 except OSError:
                     size_bytes = 0
                 cover_data = None
-                if fmt == "epub":
+                if fmt in ("epub", "fb2"):
                     try:
-                        cover_data = extract_cover(path.read_bytes())
-                    except OSError:
+                        raw = path.read_bytes()
+                        cover_data = (
+                            extract_cover(raw) if fmt == "epub" else parse_fb2(raw).cover
+                        )
+                    except Exception:  # noqa: BLE001 - обложка не должна ломать загрузку
                         cover_data = None
             record = build_record(
                 book_id=book_id,
