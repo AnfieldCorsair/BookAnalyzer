@@ -36,7 +36,17 @@ __all__ = [
 
 # Файлы книг, которые умеет импорт папкой и библиотека в целом.
 # .fb2.zip ловится отдельно по полному имени (suffix у него .zip).
-BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
+BOOK_SUFFIXES = {
+    ".txt",
+    ".epub",
+    ".fb2",
+    ".md",
+    ".html",
+    ".htm",
+    ".docx",
+    ".odt",
+    ".rtf",
+}
 
 _CHAPTER_MARKER_RE = re.compile(
     r"^\s*(глава|часть|книга|раздел|chapter|part)\s+[\w.\-]{1,16}\s*$",
@@ -162,6 +172,7 @@ def guess_title(text: str, fallback: str) -> str:
     """
     for line in text.splitlines()[:8]:
         candidate = " ".join(line.split())
+        candidate = re.sub(r"^#{1,6}\s+", "", candidate)  # markdown-заголовок как титул
         if not candidate:
             continue
         if _CHAPTER_MARKER_RE.match(candidate):
@@ -212,22 +223,31 @@ def build_record(
 
 @dataclass(frozen=True)
 class ImportSummary:
-    """Итог импорта папки: добавлено / обновлено / ошибки по файлам."""
+    """Итог импорта папки: добавлено / обновлено / пропущено / ошибки.
+
+    ``skipped`` — файлы, уже бывшие в библиотеке неизменно (пропущены
+    по кэшу хэша без повторного чтения); ``cancelled`` — импорт
+    прерван пользователем до конца списка.
+    """
 
     added: int = 0
     updated: int = 0
+    skipped: int = 0
     errors: tuple[tuple[str, str], ...] = ()
+    cancelled: bool = False
 
     @property
     def total(self) -> int:
-        return self.added + self.updated
+        return self.added + self.updated + self.skipped
 
 
 def iter_book_files(root: str | Path) -> list[Path]:
-    """Все книги (.txt/.epub) под папкой рекурсивно, по возрастанию пути.
+    """Все книги и документы под папкой рекурсивно, по возрастанию пути.
 
-    Не книги (картинки, .fb2, служебные файлы) не трогаем; отсутствующая
-    папка даёт пустой список, а не исключение.
+    Включает .txt/.epub/.fb2 и документы .md/.html/.docx/.odt/.rtf
+    (импортируются в библиотеку как неструктурированные книги);
+    картинки и служебные файлы не трогаем; отсутствующая папка даёт
+    пустой список, а не исключение.
     """
     folder = Path(root)
     if not folder.is_dir():

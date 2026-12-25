@@ -5,11 +5,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -20,7 +21,6 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
-    QApplication,
     QComboBox,
     QFileDialog,
     QGroupBox,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -80,12 +81,49 @@ _PLACEHOLDER_COLORS = ("#5b7553", "#7a5c48", "#4f6d7a", "#6d5a7a", "#7a6a3f", "#
 # Сколько окон аналитики держим в кэше (LRU): пересчёт вкладок дороже памяти.
 MAX_CACHED_ANALYTICS = 3
 from book_analyzer.ui.analytics_window import AnalyticsWindow
+from book_analyzer.ui.collection_manager import CollectionManagerDialog
 from book_analyzer.ui.folder_search_window import FolderSearchWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.reader_window import ReaderWindow
 from book_analyzer.ui.reading_stats_window import ReadingStatsWindow
 from book_analyzer.ui.settings_dialog import SettingsDialog
 from book_analyzer.ui.theme import get_stylesheet
+
+
+class _FolderImportWorker(QObject):
+    """Фоновый импорт папки: тот же ``import_books_from_folder`` в QThread.
+
+    Прогресс — сигналом (индекс, всего, путь); отмена — ``threading.Event``
+    вызывающего (кнопка «Отмена» прогресс-диалога). Библиотека пишется
+    только воркером, UI в это время не трогается (refresh — по finished).
+    """
+
+    progress = Signal(int, int, str)
+    finished = Signal(object)
+
+    def __init__(self, owner, folder, collection, nested) -> None:
+        super().__init__()
+        self._owner = owner
+        self._folder = folder
+        self._collection = collection
+        self._nested = nested
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+    def run(self) -> None:
+        summary = self._owner.import_books_from_folder(
+            self._folder,
+            collection=self._collection,
+            nested=self._nested,
+            progress=lambda done, total, path: self.progress.emit(
+                done, total, str(path)
+            ),
+            cancel_requested=self._cancelled.is_set,
+            refresh_ui=False,
+        )
+        self.finished.emit(summary)
 
 
 class MainWindow(QMainWindow):
@@ -206,10 +244,18 @@ class MainWindow(QMainWindow):
             lambda _index: self._refresh_recent_books()
         )
         library_controls.addWidget(self.library_sort_combo)
+        self.library_collections_button = QPushButton("Коллекции…")
+        self.library_collections_button.setObjectName("libraryCollectionsButton")
+        self.library_collections_button.setToolTip(
+            "Переименовать, слить, удалить коллекции и назначить книги пакетно"
+        )
+        self.library_collections_button.clicked.connect(self.open_collection_manager)
+        library_controls.addWidget(self.library_collections_button)
         self.library_import_button = QPushButton("Импорт папки…")
         self.library_import_button.setObjectName("libraryImportButton")
         self.library_import_button.setToolTip(
-            "Добавить в библиотеку все книги (.txt/.epub/.fb2) из папки с подпапками"
+            "Добавить в библиотеку все книги и документы "
+            "(.txt/.epub/.fb2/.md/.html/.docx/.odt/.rtf) из папки с подпапками"
         )
         self.library_import_button.clicked.connect(self.open_import_folder_dialog)
         library_controls.addWidget(self.library_import_button)
@@ -424,6 +470,29 @@ class MainWindow(QMainWindow):
 
     # --- Библиотека ------------------------------------------------------------
 
+    @staticmethod
+    def _load_book_detailed(path: str | Path) -> LoadedBook:
+        """Подробное чтение любого поддерживаемого формата для библиотеки.
+
+        Книги (.txt/.epub/.fb2) — ``read_book_full_detailed``; остальные
+        документы (.md/.html/.docx/.odt/.rtf) — извлечённый текст как
+        неструктурированная книга (главы — если экстрактор их нашёл).
+        """
+        fmt = classify_text_name(Path(path).name)
+        if fmt is not None and fmt not in ("txt", "epub", "fb2"):
+            doc = extract_document_from_path(path)
+            return LoadedBook(
+                text=doc.text,
+                chapters=list(doc.chapters) if doc.chapters else None,
+                book_id=book_id_for_path(path),
+                format=doc.format,
+                title=doc.title,
+                author=doc.author,
+                size_bytes=Path(path).stat().st_size,
+            )
+        return read_book_full_detailed(path)
+
+
     def _seed_library_from_recent(self, *, force: bool = False) -> int:
         """Перенести недавние книги (``recent_books``) в библиотеку.
 
@@ -451,20 +520,7 @@ class MainWindow(QMainWindow):
             if not isinstance(path, str) or not Path(path).is_file():
                 continue
             try:
-                fmt = classify_text_name(Path(path).name)
-                if fmt is not None and fmt not in ("txt", "epub", "fb2"):
-                    doc = extract_document_from_path(path)
-                    loaded = LoadedBook(
-                        text=doc.text,
-                        chapters=list(doc.chapters) if doc.chapters else None,
-                        book_id=book_id_for_path(path),
-                        format=doc.format,
-                        title=doc.title,
-                        author=doc.author,
-                        size_bytes=Path(path).stat().st_size,
-                    )
-                else:
-                    loaded = read_book_full_detailed(path)
+                loaded = self._load_book_detailed(path)
             except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует остальных
                 logger.warning("Не удалось сидировать книгу %s в библиотеку: %s", path, exc)
                 continue
@@ -835,6 +891,40 @@ class MainWindow(QMainWindow):
         data = combo.currentData()
         return data if isinstance(data, str) else None
 
+    # --- коллекции: операции стора с перестройкой сетки -----------------
+
+    def rename_collection(self, old: str, new: str) -> int:
+        """Переименовать коллекцию у всех книг; вернуть число книг."""
+        changed = self._library.rename_collection(old, new)
+        self._refresh_recent_books()
+        return changed
+
+    def merge_collections(self, source: str, target: str) -> int:
+        """Слить коллекцию ``source`` в ``target``; вернуть число книг."""
+        changed = self._library.merge_collection(source, target)
+        self._refresh_recent_books()
+        return changed
+
+    def delete_collection(self, name: str) -> int:
+        """Удалить коллекцию (книги остаются без коллекции)."""
+        changed = self._library.delete_collection(name)
+        self._refresh_recent_books()
+        return changed
+
+    def assign_collections(self, book_ids, collection: str) -> int:
+        """Пакетно назначить коллекцию книгам по ``book_id``."""
+        changed = self._library.set_collection_many(book_ids, collection)
+        self._refresh_recent_books()
+        return changed
+
+    def open_collection_manager(self) -> CollectionManagerDialog:
+        """Окно управления коллекциями поверх стора библиотеки."""
+        dialog = CollectionManagerDialog(
+            self._library, on_changed=self._refresh_recent_books, parent=self
+        )
+        dialog.exec()
+        return dialog
+
     def assign_collection(self, path: str | Path, collection: str) -> bool:
         """Назначить коллекцию книге по пути (пустое имя — убрать коллекцию)."""
         record = self._library.find_by_path(path)
@@ -844,21 +934,70 @@ class MainWindow(QMainWindow):
         self._refresh_recent_books()
         return True
 
-    def import_books_from_folder(self, folder: str | Path) -> ImportSummary:
+    def import_books_from_folder(
+        self,
+        folder: str | Path,
+        *,
+        collection: str | None = None,
+        nested: bool = False,
+        progress=None,
+        cancel_requested=None,
+        refresh_ui: bool = True,
+    ) -> ImportSummary:
         """Импортировать все книги папки (рекурсивно) в библиотеку.
 
-        Текущая открытая книга не меняется; импортированные получают
-        коллекцию с именем папки. Ошибки по файлам собираем в сводку,
-        импорт остальных не прерываем.
+        Текущая открытая книга не меняется. Коллекция по умолчанию —
+        имя папки; ``collection`` задаёт её явно (диалог перед импортом),
+        ``nested=True`` добавляет относительный путь подпапок:
+        «Папка/Подпапка» (файлы в корне — просто имя папки).
+        Неизменные файлы (тот же ``book_id``, путь и размер уже в
+        библиотеке) пропускаются по кэшу хэша без повторного чтения и
+        считаются ``skipped``; смена коллекции у них применяется без
+        чтения. ``progress(done, total, path)`` и ``cancel_requested()``
+        обслуживают фоновый импорт в QThread; при ``refresh_ui=False``
+        виджеты не трогаем (вызывающий поток — не UI).
         """
         folder_path = Path(folder)
         files = iter_book_files(folder_path)
         keyword = str(self._config.get("keyword") or "глава")
-        added = updated = 0
+        base_collection = (
+            folder_path.name if collection is None else collection.strip()
+        )
+        added = updated = skipped = 0
         errors: list[tuple[str, str]] = []
-        for book_path in files:
+        recollect: dict[str, str] = {}
+        cancelled = False
+        total = len(files)
+        for index, book_path in enumerate(files):
+            if cancel_requested is not None and cancel_requested():
+                cancelled = True
+                break
+            if progress is not None:
+                progress(index, total, book_path)
+            if nested:
+                relative_parent = book_path.relative_to(folder_path).parent.parts
+                file_collection = base_collection + (
+                    "/" + "/".join(relative_parent) if relative_parent else ""
+                )
+            else:
+                file_collection = base_collection
             try:
-                loaded = read_book_full_detailed(book_path)
+                size = book_path.stat().st_size
+            except OSError:
+                size = -1
+            known_id = book_id_for_path(book_path)
+            known = self._library.get(known_id) if known_id else None
+            if (
+                known is not None
+                and normalize_book_path(known.path) == normalize_book_path(book_path)
+                and known.size_bytes == size
+            ):
+                if known.collection != file_collection:
+                    recollect[known.book_id] = file_collection
+                skipped += 1
+                continue
+            try:
+                loaded = self._load_book_detailed(book_path)
             except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует импорт
                 errors.append((str(book_path), str(exc)))
                 continue
@@ -877,7 +1016,7 @@ class MainWindow(QMainWindow):
                 chapters=chapters_count,
                 words=basic_stats(loaded.text).words,
                 size_bytes=loaded.size_bytes,
-                collection=folder_path.name,
+                collection=file_collection,
                 text=loaded.text,
             )
             self._library.upsert(record, cover_data=loaded.cover, save=False)
@@ -885,35 +1024,126 @@ class MainWindow(QMainWindow):
                 updated += 1
             else:
                 added += 1
-        if added or updated:
+        for name in set(recollect.values()):
+            ids = [bid for bid, coll in recollect.items() if coll == name]
+            self._library.set_collection_many(ids, name)
+        if added or updated or skipped or recollect:
             self._library.save()
+            if refresh_ui and self._library.last_save_error:
+                self.statusBar().showMessage(
+                    f"Библиотека не сохранена: {self._library.last_save_error}", 8000
+                )
+        if refresh_ui:
+            self._refresh_recent_books()
+        return ImportSummary(
+            added=added,
+            updated=updated,
+            skipped=skipped,
+            errors=tuple(errors),
+            cancelled=cancelled,
+        )
+
+    def start_folder_import(
+        self,
+        folder: str | Path,
+        *,
+        collection: str | None = None,
+        nested: bool = False,
+        autostart: bool = True,
+    ) -> tuple[QThread, _FolderImportWorker]:
+        """Подготовить фоновый импорт папки; возвращает (поток, воркер) с сигналами.
+
+        С ``autostart=False`` поток не запускается (вызывающий стартует
+        сам, например после подключения обработчиков сигнала finished).
+        """
+        worker = _FolderImportWorker(self, Path(folder), collection, nested)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(thread.quit)
+        if autostart:
+            thread.start()
+        return thread, worker
+
+    def _ask_import_collection(self, folder: str) -> tuple[str, bool] | None:
+        """Диалог перед импортом: имя коллекции + вложенность по подпапкам."""
+        from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Импорт папки")
+        layout = QVBoxLayout(dialog)
+        label = QLabel(f"Папка: {folder}")
+        layout.addWidget(label)
+        name_edit = QLineEdit(Path(folder).name)
+        name_edit.setPlaceholderText("Название коллекции (пустое — без коллекции)")
+        layout.addWidget(name_edit)
+        nested_box = QCheckBox("Подпапки — вложенные коллекции по относительному пути")
+        layout.addWidget(nested_box)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return name_edit.text().strip(), nested_box.isChecked()
+
+    def open_import_folder_dialog(self) -> None:
+        """Выбор папки и коллекции, затем фоновый импорт с прогрессом и отменой."""
+        folder = QFileDialog.getExistingDirectory(self, "Папка с книгами")
+        if not folder:
+            return
+        choice = self._ask_import_collection(folder)
+        if choice is None:
+            return
+        collection, nested = choice
+        thread, worker = self.start_folder_import(
+            folder, collection=collection, nested=nested
+        )
+        self._import_thread = thread
+        self._import_worker = worker
+        progress = QProgressDialog(
+            "Импорт книг…", "Отменить", 0, 0, self
+        )
+        progress.setWindowTitle("Импорт папки")
+        progress.setModal(True)
+        progress.setMinimumDuration(0)
+        self._import_progress = progress
+        progress.canceled.connect(worker.cancel)
+
+        def _on_progress(done: int, total: int, path: str) -> None:
+            if total > 0:
+                progress.setMaximum(total)
+            progress.setValue(done)
+            progress.setLabelText(f"Импорт книг…\n{Path(path).name}")
+
+        def _on_finished(summary) -> None:
+            progress.setValue(progress.maximum())
+            progress.close()
+            thread.quit()
+            thread.wait()
+            self._refresh_recent_books()
             if self._library.last_save_error:
                 self.statusBar().showMessage(
                     f"Библиотека не сохранена: {self._library.last_save_error}", 8000
                 )
-        self._refresh_recent_books()
-        return ImportSummary(added=added, updated=updated, errors=tuple(errors))
+            lines = [
+                f"Добавлено книг: {summary.added}",
+                f"Обновлено уже бывших в библиотеке: {summary.updated}",
+                f"Пропущено без изменений: {summary.skipped}",
+            ]
+            if summary.cancelled:
+                lines.append("Импорт отменён пользователем.")
+            if summary.errors:
+                lines.append(f"Не удалось прочитать файлов: {len(summary.errors)}")
+                for path, error in summary.errors[:5]:
+                    lines.append(f"• {Path(path).name}: {error}")
+            QMessageBox.information(self, "Импорт папки", "\n".join(lines))
 
-    def open_import_folder_dialog(self) -> ImportSummary | None:
-        """Выбор папки + импорт с итоговым сообщением (обёртка над тестом-дружественным API)."""
-        folder = QFileDialog.getExistingDirectory(self, "Папка с книгами")
-        if not folder:
-            return None
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            summary = self.import_books_from_folder(folder)
-        finally:
-            QApplication.restoreOverrideCursor()
-        lines = [
-            f"Добавлено книг: {summary.added}",
-            f"Обновлено уже бывших в библиотеке: {summary.updated}",
-        ]
-        if summary.errors:
-            lines.append(f"Не удалось прочитать файлов: {len(summary.errors)}")
-            for path, error in summary.errors[:5]:
-                lines.append(f"• {Path(path).name}: {error}")
-        QMessageBox.information(self, "Импорт папки", "\n".join(lines))
-        return summary
+        worker.progress.connect(_on_progress)
+        worker.finished.connect(_on_finished)
+        progress.show()
 
     # --- резервная копия библиотеки (ZIP) -----------------------------------
 
