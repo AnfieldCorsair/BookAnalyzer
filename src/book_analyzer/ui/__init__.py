@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """PySide6-интерфейс BookAnalyzer (фаза 2 миграции).
 
 Окна: главное (загрузка и базовая статистика), читалка, «Лаборатория

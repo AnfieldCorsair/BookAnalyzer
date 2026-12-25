@@ -4,16 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "book-analyzer"
-version = "0.1.0"
+version = "1.0.0a1"  # PEP 440: первая альфа для 1.0 (= 1.0.0-alpha.1)
 description = "Настольное приложение для чтения и анализа художественных .txt-текстов"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MITNC-1.0" }
+license = "LicenseRef-MITNC-1.1"  # PEP 639, см. LICENSE
+license-files = ["LICENSE"]
 authors = [{ name = "AnfieldCorsair" }]
-# Фаза 1: core/config не требуют Qt (импортируются и тестируются без него).
-# PySide6 объявлен уже сейчас — интерфейс фазы 2 строится на нём, а exe
-# (PyInstaller/pyside6-deploy) будет собираться из этого же проекта.
-# Essentials, без QtWebEngine/Addons: не нужен браузерный движок.
+# Essentials, без QtWebEngine/Addons: браузерный движок приложению не нужен.
+# Ядро (book_analyzer.core) и config от PySide6 не зависят и тестируются без него.
 dependencies = [
     "PySide6-Essentials>=6.8",
 ]
@@ -22,6 +21,9 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pytest-qt>=4.4",
+]
+exe = [
+    "PyInstaller>=6",
 ]
 
 [project.scripts]

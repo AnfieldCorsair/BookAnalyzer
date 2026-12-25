@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """Чистое ядро BookAnalyzer: анализ текста без UI-зависимостей.
 
 PySide6 UI (фаза 2 миграции) и legacy Tkinter (``legacy/``) используют

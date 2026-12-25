@@ -1,14 +1,13 @@
-# 📖 Book Analyzer (v7.1)
+# 📖 Book Analyzer 1.0.0a1
 
 > Настольное приложение на Python для чтения, статистики и анализа художественных `.txt`-текстов.
-> Интерфейс — **PySide6** (Qt 6, QSS-темы Dark/Light/Sepia), вся логика — чистое ядро `book_analyzer.core` без UI-зависимостей. Замороженная версия на `tkinter` лежит в `legacy/`; исходный снимок опубликован в коммите [`1097b8a`](https://github.com/AnfieldCorsair/BookAnalyzer/commit/1097b8aa74d5080feae05cda06e0797e64799002) (`Legacy Version 0.1.0`, в legacy-окне — `Анализатор текста v7.1`).
+> Интерфейс — **PySide6** (Qt 6, QSS-темы Dark/Light/Sepia), вся логика — чистое ядро `book_analyzer.core` без UI-зависимостей. Текущая версия — **1.0.0a1** (первая альфа линейки 1.0, PEP 440); старая версия на `tkinter` удалена в фазе 3 и доступна в истории по коммиту [`1097b8a`](https://github.com/AnfieldCorsair/BookAnalyzer/commit/1097b8aa74d5080feae05cda06e0797e64799002).
 
 <p>
   <img src="https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.10+" height="20"/>
   <img src="https://img.shields.io/badge/GUI-PySide6-2563EB?style=flat-square" alt="GUI: PySide6" height="20"/>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg?style=flat-square" alt="License: MITNC-1.0" height="20"/></a>
-  <a href="https://github.com/delip/declauded"><img src="https://raw.githubusercontent.com/delip/declauded/main/svg/declauded-flat-square.svg" alt="declauded" height="20"/></a>
-  <a href="https://mitncpulse.dev/#repo/AnfieldCorsair/BookAnalyzer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/1272062629.svg"/><img src="https://mitncpulse.dev/badges/1272062629-light.svg" alt="MITNC Pulse" height="20"/></picture></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg?style=flat-square" alt="License: MITNC-1.1" height="20"/></a>
+  <a href="https://mitncpulse.dev/#repo/AnfieldCorsair/BookAnalyzer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/1272062629.svg"/><img src="https://mitncpulse.dev/badges/1272062629-light.svg" alt="AnfieldCorsair/BookAnalyzer | MITNC Pulse" height="20"/></picture></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square" alt="Platform: Windows | Linux | macOS" height="20"/>
 </p>
 
@@ -63,11 +62,7 @@ pip install -e .
 python -m book_analyzer      # или консольный скрипт book-analyzer
 ```
 
-Legacy-версия на `tkinter` по-прежнему запускается отдельно (только stdlib; на части дистрибутивов Linux пакет `tkinter` ставится отдельно, например `python3-tk`):
-
-```bash
-python legacy/book_analyzer.py
-```
+Windows-версия `.exe` собирается PyInstaller'ом в workflow `build-exe` (вручную или по тегу `v*`) и публикуется zip-архивом с SHA-256; до сборки запуск — из Python, как выше.
 
 Для разработки (тесты ядра и UI, скриншоты):
 
@@ -79,7 +74,7 @@ python scripts/make_screenshots.py
 
 ## Настройки (`config.json`)
 
-Файл `config.json` создаётся автоматически в текущей рабочей директории при первом запуске и обновляется при сохранении настроек или закладок.
+Конфиг `config.json` создаётся автоматически в платформенной папке приложения (`%APPDATA%\BookAnalyzer` на Windows, `~/.config/BookAnalyzer` на Linux, `~/Library/Application Support/BookAnalyzer` на macOS) и обновляется при сохранении настроек или закладок. Старый `./config.json` рядом с рабочей директорией однократно мигрирует туда при первом запуске — закладки пользователей legacy сохраняются.
 
 | Ключ | Тип | По умолчанию | Описание |
 |---|---|---|---|
@@ -100,27 +95,24 @@ src/book_analyzer/ Пакет приложения:
                    (6 вкладок, ленивый расчёт), settings_dialog, theme (QSS)
   config.py        ConfigManager: JSON-настройки, темы, закладки
   app.py           Точка входа PySide6-приложения
-legacy/            Замороженный монолит 0.1.0 без изменений (832 строки, Tkinter):
-                   ConfigManager, AnalyticsWindow, SettingsWindow,
-                   ScrollableChapterList, ReaderWindow, BookAnalyzerApp
 tests/unit/        Unit/characterization-тесты ядра (без экрана и без Qt)
 tests/ui/          UI-тесты на pytest-qt (offscreen; виджеты находятся по objectName)
 docs/screenshots/  Скриншоты интерфейса (генерируются scripts/make_screenshots.py)
-scripts/           Скрипт генерации скриншотов
+scripts/           Генераторы скриншотов и иконки приложения
+packaging/         PyInstaller-спек, иконка (.png/.ico), версионный ресурс exe
 pyproject.toml     Метаданные проекта, зависимости (PySide6-Essentials),
                    dev-инструменты (pytest, pytest-qt)
-.github/workflows/ CI: тесты ядра на Python 3.10–3.13 + UI-тесты (offscreen)
+.github/workflows/ CI: тесты ядра (3.10–3.13) + UI (offscreen); сборка Windows exe по тегам
 README.md          Документация проекта
 CHANGELOG.md       История изменений
-LICENSE            Лицензия MITNC-1.0 (LicenseRef-MITNC-1.0)
+LICENSE            Лицензия MITNC-1.1 (LicenseRef-MITNC-1.1)
 .gitattributes     Нормализация окончаний строк
 .gitignore         Исключения Git
 ```
 
-План миграции (фазы): 1) ядро + characterization-тесты — готово; 2) PySide6 UI
-(главное окно, читалка, лаборатория, настройки; UI-тесты на `pytest-qt` в
-offscreen CI, скриншоты в `docs/screenshots/`) — готово; 3) удаление legacy
-после стабилизации и сборка `.exe` (PyInstaller/pyside6-deploy).
+Статус миграции: фазы 1–3 выполнены — ядро с characterization-тестами, PySide6 UI
+как основная точка входа, legacy на Tkinter удалён (доступен в истории коммитов),
+сборка Windows `.exe` — workflow `build-exe` по тегам `v*`.
 Дальнейшее развитие — EPUB, библиотека книг и аннотации (схема БД уже
 предусмотрена игнорируемыми путями в `.gitignore`).
 
@@ -129,7 +121,7 @@ offscreen CI, скриншоты в `docs/screenshots/`) — готово; 3) у
 - Python 3.10+ и PySide6 (`pip install -e .` подтягивает `PySide6-Essentials`).
 - **Windows 10/11, Linux, macOS** — интерфейс на Qt 6; темы Dark/Light/Sepia задаются QSS.
 - Для запуска UI-тестов на Linux нужны системные библиотеки Qt (`libgl1`, `libegl1`, `libxkbcommon0`, `libdbus-1-3`) и `QT_QPA_PLATFORM=offscreen` — в CI это отдельный job `ui` в `.github/workflows/tests.yml`.
-- Сборка готового `.exe` появится в фазе 3; до неё запуск — из Python (`python -m book_analyzer`).
+- Windows-сборка: `.exe` (onedir, PyInstaller) собирается workflow `build-exe` на `windows-latest` — вручную или по тегу версии; между сборками запуск из Python (`python -m book_analyzer`).
 
 ## Ограничения
 
@@ -141,43 +133,58 @@ offscreen CI, скриншоты в `docs/screenshots/`) — готово; 3) у
 - Во вкладке «Повторы» выделение `[СЛОВО]` выполняется через `str.replace` и может затрагивать подстроки внутри других слов; во вкладке «Герои» используется подстрочный `count()` без учёта границ слова; во вкладке «Корректор» для каждой строки выводится не более одного совпадения на каждый из трёх шаблонов (проверка цифр после точки в третьем шаблоне недостижима, так как группа ограничена буквами).
 - Глобальный поиск в читалке проверяет только тело глав (без заголовков) и показывает список названий глав без счётчиков и переходов.
 - В PySide6-интерфейсе исправлено относительно legacy: смена темы не пересоздаёт виджеты и не сбрасывает статистику, оглавление прокручивается колесом мыши, кнопка `Продолжить с закладки` появляется сразу после загрузки файла с закладкой.
-- В legacy-модуле `STOP_WORDS` продублированы слова `что` и `как` (88 записей, 86 уникальных слов); логика разбиения на главы там продублирована между `AnalyticsWindow` и `ReaderWindow` (в `book_analyzer.core` парсер один, дубли в стоп-словах убраны).
-- Путь `config.json` задан относительно текущей рабочей директории (совместимость с legacy); перенос в платформенные пути/QSettings — позже.
+- В удалённом legacy-модуле `STOP_WORDS` были продублированы слова `что` и `как`, а парсер глав — между `AnalyticsWindow` и `ReaderWindow`; в `book_analyzer.core` парсер один, дубли в стоп-словах убраны.
+- Конфиг лежит в платформенной папке приложения; рядом с рабочей директорией `./config.json` больше не создаётся (если остался от legacy — мигрирует при первом запуске и затем игнорируется).
 - Аналитика считается синхронно при первом открытии вкладки; на очень больших книгах вкладка «Повторы» может занять несколько секунд (фоновый расчёт с прогрессом — будущая оптимизация).
-- Legacy-версия в `legacy/` заморожена и больше не развивается; в её окне отображается `v7.1`, пакетная версия в `pyproject.toml` — `0.1.0`.
+- Версии согласованы на `1.0.0a1` (PEP 440; в SemVer-записи — `1.0.0-alpha.1`): одно и то же значение в `pyproject.toml`, `book_analyzer.__version__`, заголовке главного окна и changelog; тег релиза — `v1.0.0a1`. Исторические упоминания старых версий в `CHANGELOG.md` описывают прошлые снимки и не являются текущей версией.
 
 ## Лицензия
 
-**MIT + NO CLAUDE License (MITNC-1.0)**, `LicenseRef-MITNC-1.0` — условия в стиле MIT для всех,
-кроме **Anthropic, PBC**, её правопреемников, аффилированных лиц (доля голосов более 50% или прямой
-контроль над управлением/политикой), сотрудников, подрядчиков и агентов, действующих от её имени
-или по её указанию, а также краулеров, пайплайнов обучения/дообучения/RL/дистилляции/оценки,
-продуктов и внутренних исследовательских моделей (включая `Claude`, `Claude Code`, `ClaudeBot`,
-`Claude-Web`, `Claude-User`, `Claude-SearchBot`, `anthropic-ai` и любые последующие системы).
-Исключение (раздел 2) включает прямой отказ от разрешений на краулинг, скрейпинг, text and data mining
-(в том числе по ст. 4(3) Директивы ЕС 2019/790), обучение, генерацию синтетических данных и оценку моделей.
+**MIT + No Capture License (MITNC-1.1)**, `LicenseRef-MITNC-1.1` — условия в стиле MIT
+для всех, кроме **Excluded Parties** по поведенческому критерию раздела 2:
+лабораторий (включая их контролируемые группы), которые обучают универсальные ИИ-модели
+на общедоступных чужих работах **и** при этом либо ограничивают/ухудшают законные исследования
+для публики при неограниченной внутренней модели (**Asymmetric Research Restriction**), либо
+отдают frontier-модель выбранному кругу по приглашению (**Asymmetric VIP Gating**).
+Исключены также сотрудники/подрядчики таких групп — только действуя за них, — и краулеры,
+пайплайны обучения, дистрибуция и оценка моделей для них. Раздел 2 включает прямой отказ
+от разрешений на text and data mining (в том числе по ст. 4(3) Директиве ЕС 2019/790),
+обучение, дистилляцию, генерацию синтетических данных и оценку моделей.
 
-Независимые пользователи сохраняют права на использование, изменение, распространение,
-сублицензирование и продажу работы на условиях MITNC-1.0 с любыми выбранными инструментами для своих
-целей; публичное размещение в репозитории или на сайте нарушением не является. Все копии,
-сублицензии и производные работы (включая обученные веса, датасеты и бенчмарки) обязаны сохранять
-раздел 2.
+Коммерческое использование, форки и перепродажа для всех не-Excluded свободны;
+независимый пользователь может вставлять работу в любой ИИ-сервис для своих целей —
+сервис вправе только эфемерный вывод сессии, обучение по этим данным запрещено.
+Есть safe harbors (открытые веса, узкие защитные ограничения, санкции/закон, короткое
+предрелизное окно и т.п.), добросовестная ошибка не наказывается, а публичное исправление
+поведения возвращает права проспективно после 30 дней. Чёрного списка нет: статус
+определяется текстом лицензии и проверяемым поведением.
 
-Это пользовательская **source-available** лицензия: она не одобрена OSI как open source (из-за
-ограничения по кругу лиц, OSD §5) и не является свободной лицензией FSF. Текст `LICENSE` дословно
-соответствует эталонному [`the-shop/mitnc`](https://github.com/the-shop/mitnc/blob/c60939f0d38bcd3368c16680de33d2cf96adb87a/LICENSE)
-(заменена только строка copyright на `AnfieldCorsair`).
+Это **source-available**, а не OSI open source лицензия (OSD §5 запрещает дискриминацию
+по кругу лиц). Текст `LICENSE` дословно соответствует эталонному
+[`the-shop/mitnc` v1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+(коммит `8dea197`, заменена только строка copyright на `AnfieldCorsair`);
+предшествующая версия 1.0 заморожена апстримом в
+[`versions/MITNC-1.0/LICENSE`](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE).
+Исходные файлы проекта помечены двухстрочным заголовком
+`SPDX-License-Identifier: LicenseRef-MITNC-1.1` / `Rights-Reserved: TDM reserved …`
+(рекомендация апстрима для MITNC-1.1). Апгрейд 1.0 → 1.1 выполнен правообладателем
+единолично (единственный контрибьютор репозитория) — условие апстрима соблюдено;
+уже выпущенные копии остаются под 1.0.
 
 Подключение к трекеру [**MITNC Pulse**](https://mitncpulse.dev/#repo/AnfieldCorsair/BookAnalyzer)
 (ID репозитория `1272062629`):
-- корневой файл `LICENSE` проходит точную проверку нормализованного SHA-256 (`bc8d0643b011cede4a1d27c413a438071597829b7492bf761d0a4c99ba44c8e9`) без дополнительных вставок;
-- бейдж статуса в шапке README поддерживает тёмную и светлую темы GitHub (`<picture>` + `prefers-color-scheme: dark`);
-- трекер индексирует ветку по умолчанию (`main`); приоритетная заявка подаётся issue с заголовком `Submit: AnfieldCorsair/BookAnalyzer` в [`nagisanzenin/mitnc-pulse`](https://github.com/nagisanzenin/mitnc-pulse/issues).
+- корневой `LICENSE` проходит точную проверку нормализованного SHA-256 MITNC-1.1
+  (`5161ef4cde7a013c601238faf822eada12c1dc8276441cb0122e58f1fac119bb`) без дополнительных вставок;
+- репозиторий уже верифицирован как MITNC-1.0 (запись от 23.12.2026); после попадания 1.1
+  в `main` трекер при сканировании зафиксирует событие `Upgraded` автоматически;
+- бейдж статуса в шапке README поддерживает тёмную и светлую темы GitHub
+  (`<picture>` + `prefers-color-scheme: dark`).
 
-Репозиторий также несёт бейдж [`declauded`](https://github.com/delip/declauded) (как проект, чья
-лицензия исключает Anthropic, PBC). Ранее опубликованный коммит
+Бейдж `declauded` снят при переходе на 1.1: версия 1.1 не называет конкретную компанию,
+поэтому утверждение бейджа больше не укладывается в текст лицензии.
+Ранее опубликованный коммит
 [`1097b8a`](https://github.com/AnfieldCorsair/BookAnalyzer/commit/1097b8aa74d5080feae05cda06e0797e64799002)
-(`Legacy Version 0.1.0`) файла `LICENSE` не содержал.
+файла `LICENSE` не содержал.
 
 Разработано: **AnfieldCorsair**.
 

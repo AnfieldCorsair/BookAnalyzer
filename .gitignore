@@ -27,3 +27,7 @@ logs/*
 
 # Локальный runtime-конфиг приложения (создаётся в рабочей директории)
 /config.json
+
+# Артефакты сборки PyInstaller (собираются в CI на Windows)
+/build/
+/dist/
