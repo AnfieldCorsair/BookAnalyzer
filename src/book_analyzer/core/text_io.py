@@ -17,6 +17,7 @@ __all__ = [
     "book_id_for_bytes",
     "book_id_for_path",
     "decode_book_bytes",
+    "detect_encoding",
     "read_book",
     "read_book_bytes",
     "read_book_full",
@@ -61,17 +62,82 @@ def book_id_for_path(path: str | Path) -> str:
         return ""
 
 
-def decode_book_bytes(data: bytes) -> str:
-    """Декодировать байты текстовой книги: UTF-8, при ошибке — CP1251.
+# Частотные русские слова для эвристики legacy-кодировок: правильно
+# декодированный текст прозы буквально напичкан ими, неверно — почти нет.
+_RUSSIAN_COMMON_WORDS = (
+    " в ", " не ", " что ", " он ", " на ", " с ", " к ", " у ", " о ",
+    " и ", " а ", " но ", " да ", " то ", " как ", " его ", " она ",
+    " они ", " мы ", " вы ", " это ", " все ", " так ", " же ", " если ",
+    " когда ", " уже ", " еще ", " был ", " была ", " были ", " быть ",
+    " весь ", " два ", " три ", " раз ", " при ", " под ", " над ",
+    " для ", " между ", " через ", " после ", " перед ", " около ",
+    " сказал ", " сказала ", " спросил ", " ответил ", " главу ",
+    " главы ", " глава ", " книга ", " время ", " день ", " человек ",
+)
+_LEGACY_ENCODINGS = ("cp1251", "koi8-r", "cp866")
+_ENCODING_SAMPLE_SIZE = 32_768
 
-    Используется ``utf-8-sig``: BOM в начале UTF-8 файла срезается
-    (legacy читал с ``utf-8`` и оставлял ``\\ufeff`` — из-за этого
-    заголовок «Глава 1» на первой строке мог не распознаться).
+
+def _encoding_score(sample: str) -> int:
+    """Очки правдоподобности русской прозы: частотные слова + доля кириллицы."""
+    lowered = f" {sample.lower()} "
+    score = sum(lowered.count(word) for word in _RUSSIAN_COMMON_WORDS)
+    letters = sum(1 for ch in sample if ch.isalpha())
+    cyrillic = sum(1 for ch in sample if "\u0400" <= ch <= "\u04ff")
+    if letters and cyrillic / letters > 0.5:
+        score += 5
+    return score
+
+
+def detect_encoding(data: bytes) -> str:
+    """Определить кодировку текстовых байтов книги.
+
+    Порядок эвристик: BOM (UTF-8/16/32) → строгий UTF-8 → выбор из
+    CP1251 / KOI8-R / CP866 / UTF-16LE / UTF-16BE по образцу прозы
+    (``_encoding_score``). При равенстве
+    очков побеждает CP1251 — прежнее поведение fallback'а. Русские .txt с
+    Флибусты и из старых архивов чаще всего KOI8-R или CP866, и до
+    автоопределения читались кракозябрами CP1251.
     """
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "utf-32"
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    # Все кандидаты соревнуются скорингом прозы. UTF-8 в гонке только
+    # если проходит строгую проверку целиком; но и тогда может проиграть
+    # UTF-16 без BOM: байты кириллического UTF-16LE все < 0x80 и формально
+    # валидны как UTF-8 (текст из управляющих символов и латиницы), зато
+    # скоринг настоящего UTF-16 набирает десятки очков за частотные слова.
+    candidates: list[str] = []
     try:
-        return data.decode("utf-8-sig")
+        data.decode("utf-8")
+        candidates.append("utf-8")
     except UnicodeDecodeError:
-        return data.decode("cp1251")
+        pass
+    candidates.extend(_LEGACY_ENCODINGS)
+    candidates.extend(("utf-16-le", "utf-16-be"))
+    sample = data[:_ENCODING_SAMPLE_SIZE]
+    even_sample = sample[: len(sample) // 2 * 2]
+    best = candidates[0]
+    best_score = -1
+    for encoding in candidates:
+        chunk = even_sample if encoding.startswith("utf-16") else sample
+        score = _encoding_score(chunk.decode(encoding, errors="replace"))
+        if score > best_score:  # равенство очков — ранний кандидат (utf-8/cp1251)
+            best, best_score = encoding, score
+    return best
+
+
+def decode_book_bytes(data: bytes) -> str:
+    """Декодировать байты текстовой книги с автоопределением кодировки.
+
+    BOM UTF-8 срезается (legacy читал с ``utf-8`` и оставлял ``\\ufeff`` —
+    из-за этого заголовок «Глава 1» на первой строке мог не распознаться);
+    далее работает ``detect_encoding`` (UTF-16, KOI8-R, CP866, CP1251).
+    """
+    return data.decode(detect_encoding(data), errors="replace")
 
 
 def read_book_bytes(data: bytes) -> str:
