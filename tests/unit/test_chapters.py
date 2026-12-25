@@ -1,0 +1,81 @@
+"""Разбиение на главы и поиск — паритет с двумя legacy-копиями парсера."""
+
+from book_analyzer.core import (
+    Chapter,
+    chapters_containing,
+    clamp_chapter_index,
+    find_occurrences,
+    split_chapters,
+)
+
+TEXT = "Преамбула автора\nГлава 1\nТекст один\nглава 2.1\nТекст два\n"
+
+
+def test_split_with_intro_and_numbered_chapters():
+    chapters = split_chapters(TEXT)
+    assert chapters == [
+        Chapter("Вступление", "Преамбула автора"),
+        Chapter("Глава 1", "Текст один"),
+        Chapter("глава 2.1", "Текст два"),
+    ]
+
+
+def test_split_starting_directly_with_chapter_has_no_intro():
+    chapters = split_chapters("Глава 1\nНачало сразу\n")
+    assert chapters == [Chapter("Глава 1", "Начало сразу")]
+
+
+def test_split_without_chapters_keeps_intro_chapter():
+    # Legacy: текст без заголовков глав целиком уходит во вводную главу;
+    # fallback «Весь текст» срабатывает только для пустого текста (ниже).
+    assert split_chapters("Просто текст\nвторая строка") == [
+        Chapter("Вступление", "Просто текст\nвторая строка")
+    ]
+    reader = split_chapters(
+        "Просто текст", intro_title="Вступление / Без названия",
+        empty_title="Весь текст / Без глав",
+    )
+    assert reader == [Chapter("Вступление / Без названия", "Просто текст")]
+
+
+def test_split_reader_intro_title_variant():
+    chapters = split_chapters(TEXT, intro_title="Вступление / Без названия")
+    assert chapters[0].title == "Вступление / Без названия"
+
+
+def test_split_is_case_insensitive_and_uses_custom_keyword():
+    chapters = split_chapters("CHAPTER 3\nBody\nChapter 4\nMore", keyword="chapter")
+    assert [c.title for c in chapters] == ["CHAPTER 3", "Chapter 4"]
+
+
+def test_heading_without_number_is_not_a_chapter():
+    chapters = split_chapters("Глава первая\nТекст\nГлава 2\nДальше")
+    assert chapters[0] == Chapter("Вступление", "Глава первая\nТекст")
+    assert chapters[1].title == "Глава 2"
+
+
+def test_empty_text():
+    assert split_chapters("") == [Chapter("Весь текст", "")]
+
+
+def test_clamp_chapter_index():
+    chapters = split_chapters(TEXT)
+    assert clamp_chapter_index(1, chapters) == 1
+    assert clamp_chapter_index(-1, chapters) == 0
+    assert clamp_chapter_index(99, chapters) == 0
+
+
+def test_find_occurrences_is_case_insensitive_substring():
+    # Legacy Tk-поиск: nocase + подстрока, поэтому «ДОМИК» тоже совпадает.
+    assert find_occurrences("Дом дом ДОМИК", "дом") == [(0, 3), (4, 7), (8, 11)]
+    assert find_occurrences("abc", "") == []
+    assert find_occurrences("abc", "xyz") == []
+
+
+def test_chapters_containing_searches_bodies_only():
+    chapters = [
+        Chapter("Глава 1", "текст про дом"),
+        Chapter("дом в заголовке", "пусто"),
+    ]
+    assert chapters_containing(chapters, "ДОМ") == ["Глава 1"]
+    assert chapters_containing(chapters, "") == []

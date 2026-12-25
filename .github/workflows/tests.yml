@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit:
+    name: core unit tests (python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # Ядру Qt не нужен: тесты гоняются без установки PySide6.
+      # UI-тесты фазы 2 получат отдельный job с QT_QPA_PLATFORM=offscreen.
+      - run: pip install pytest
+      - run: PYTHONPATH=src python -m pytest tests/unit -q

@@ -1,0 +1,193 @@
+"""Лаборатория текста: паритет со всеми шестью legacy-вкладками."""
+
+import pytest
+
+from book_analyzer.core import (
+    STOP_WORDS,
+    Chapter,
+    count_mentions,
+    dialogue_balance,
+    find_repetitions,
+    longest_sentences,
+    parse_names,
+    proofread,
+    sentence_preview,
+    top_words,
+    water_level,
+    water_percentage,
+)
+
+
+# --- Общие данные ------------------------------------------------------------
+
+
+def test_stop_words_deduplicated():
+    # В legacy-множестве 88 литералов со дублями «что» и «как» → 86 уникальных.
+    assert len(STOP_WORDS) == 86
+    assert "что" in STOP_WORDS and "как" in STOP_WORDS
+
+
+# --- Вкладка «Общее» ----------------------------------------------------------
+
+
+def test_dialogue_balance_counts_dash_lines_and_quotes():
+    text = "Авторский текст здесь\n- Привет мир"
+    balance = dialogue_balance(text)
+    # «- Привет мир» = 12 символов, кавычек нет.
+    assert balance.dialogue_chars == 12
+    assert balance.total_chars == len(text)
+    assert balance.dialogue_percent == pytest.approx(12 / len(text) * 100)
+    assert balance.author_percent == pytest.approx(100 - 12 / len(text) * 100)
+
+
+def test_dialogue_balance_quotes_without_dash():
+    balance = dialogue_balance("Он сказал «да» громко")
+    assert balance.dialogue_chars == len("«да»")  # 4
+
+
+def test_dialogue_balance_double_counts_dash_quote_lines():
+    # ИЗВЕСТНАЯ особенность legacy: строка одновременно с тире и кавычками
+    # считается дважды, поэтому процент диалогов может превысить 100%.
+    balance = dialogue_balance("- «да»")
+    assert balance.dialogue_chars == len("- «да»") + len("«да»")  # 6 + 4
+    assert balance.dialogue_percent > 100
+    assert balance.author_percent < 0
+
+
+def test_dialogue_balance_empty_text():
+    balance = dialogue_balance("")
+    assert balance.dialogue_percent == 0
+    assert balance.author_percent == 100
+
+
+def test_water_percentage_and_levels():
+    # стоп-слова: и, в, на → 3 из 5 слов.
+    assert water_percentage("и в на кот пёс") == pytest.approx(60.0)
+    assert water_level(60.0).startswith("Текст пересушен")
+    assert water_level(35.0) == "Многовато воды (30-40%)"
+    assert water_level(30.0) == "Норма (до 30%)"  # порог строгий: > 30
+    assert water_level(0.0) == "Норма (до 30%)"
+    assert water_percentage("") == 0.0
+
+
+# --- Вкладка «Слова» ----------------------------------------------------------
+
+
+def test_top_words_values_and_order():
+    result = top_words("кот кот и в на пёс длинноеслово 123 a")
+    # «и/в/на» — стоп-слова, «a» — длина 1, «123» — число.
+    assert [(w.word, w.count) for w in result] == [
+        ("кот", 2),
+        ("пёс", 1),
+        ("длинноеслово", 1),
+    ]
+
+
+def test_top_words_limit():
+    text = " ".join(f"слово{i}" for i in range(10))
+    assert len(top_words(text, limit=3)) == 3
+
+
+# --- Вкладка «Предложения» ----------------------------------------------------
+
+
+def test_longest_sentences_filters_and_sorts():
+    chapters = [
+        Chapter(
+            "Глава 1",
+            "Коротко. Это очень длинное предложение которое точно пройдёт фильтр.",
+        ),
+        Chapter(
+            "Глава 2",
+            "Ещё одно длинное предложение для проверки сортировки по словам здесь. "
+            "Заголовок раздела:",
+        ),
+    ]
+    result = longest_sentences(chapters)
+    # «Коротко.» отсечено (<=15 символов), «Заголовок раздела:» — на «:».
+    assert [s.chapter_title for s in result] == ["Глава 2", "Глава 1"]
+    assert result[1].word_count == len("Это очень длинное предложение которое точно пройдёт фильтр.".split())
+
+
+def test_sentence_preview_truncates_at_60():
+    long = "а" * 61
+    assert sentence_preview(long) == "а" * 60 + "..."
+    assert sentence_preview("короткое") == "короткое"
+    assert sentence_preview("б" * 60) == "б" * 60  # ровно 60 — без «...»
+
+
+# --- Вкладка «Повторы» --------------------------------------------------------
+
+
+def test_find_repetitions_context_and_highlight():
+    chapters = [Chapter("Глава 1", "мама мыла раму мама сушила раму мыла")]
+    result = find_repetitions(chapters)
+    assert [(r.word, r.context) for r in result] == [
+        ("мама", "[МАМА] мыла раму [МАМА] сушила раму мыла"),
+        ("мыла", "мама [МЫЛА] раму мама сушила раму [МЫЛА]"),
+        ("раму", "мама мыла [РАМУ] мама сушила [РАМУ] мыла"),
+    ]
+
+
+def test_find_repetitions_skips_stop_and_short_words():
+    chapters = [Chapter("Глава 1", "и и и кот кот")]
+    assert find_repetitions(chapters) == []
+
+
+def test_find_repetitions_window_boundary():
+    # Повтор на расстоянии 39 — найден, на 40 — уже за окном (1..39).
+    filler = [f"f{i}" for i in range(38)]  # все короче 4 символов — пропуск
+    near = [Chapter("Глава 1", " ".join(["длинное", *filler, "длинное"]))]
+    assert len(find_repetitions(near)) == 1
+
+    far_filler = [f"f{i}" for i in range(39)]
+    far = [Chapter("Глава 1", " ".join(["длинное", *far_filler, "длинное"]))]
+    assert find_repetitions(far) == []
+
+
+# --- Вкладка «Герои» ----------------------------------------------------------
+
+
+def test_parse_names():
+    assert parse_names(" Химик , , Сигнал ,") == ["Химик", "Сигнал"]
+    assert parse_names("") == []
+    assert parse_names("Химик, Сигнал") == ["Химик", "Сигнал"]
+
+
+def test_count_mentions_substring_semantics():
+    chapters = [
+        Chapter("Глава 1", "Химик пришёл. Сигнал и химик ушёл."),
+        Chapter("Глава 2", "Сигнала не было, сигнал дважды сигнал."),
+    ]
+    table = count_mentions(chapters, ["Химик", "Сигнал"])
+    assert table.names == ("Химик", "Сигнал")
+    # Legacy: подстрочный count() — «Сигнал» находится и внутри «Сигнала».
+    assert table.rows[0].counts == (2, 1)
+    assert table.rows[1].counts == (0, 3)
+
+
+def test_count_mentions_no_names():
+    table = count_mentions([Chapter("Глава 1", "текст")], [])
+    assert table.rows[0].counts == ()
+
+
+# --- Вкладка «Корректор» ------------------------------------------------------
+
+
+def test_proofread_three_rules_one_issue_each():
+    issues = proofread("Привет  мир ,как дела.")
+    assert [(i.kind, i.context, i.line_number) for i in issues] == [
+        ("Двойной пробел", "Привет[__]мир ,как дела.", 1),
+        ("Пробел перед знаком", "Привет  мир[_],как дела.", 1),
+        ("Слитно знаки", "Привет  мир ,|как дела.", 1),
+    ]
+
+
+def test_proofread_clean_and_blank_lines():
+    assert proofread("Всё оформлено правильно.\n\n\nВторой абзац.") == []
+    issues = proofread("\n\nОшибка  здесь.")
+    assert [(i.kind, i.line_number) for i in issues] == [("Двойной пробел", 3)]
+
+
+def test_proofread_numbers_are_not_flagged():
+    assert proofread("Значение 1.2 готово к работе.") == []
