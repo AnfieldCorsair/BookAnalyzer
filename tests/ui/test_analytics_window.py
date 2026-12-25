@@ -1,0 +1,86 @@
+"""«Лаборатория текста»: все шесть вкладок поверх core."""
+
+from sample_data import SAMPLE_TEXT
+
+from book_analyzer.core import (
+    dialogue_balance,
+    water_level,
+    water_percentage,
+)
+
+
+def open_analytics(qtbot, loaded_window):
+    window = loaded_window.open_analytics()
+    assert window is not None
+    qtbot.addWidget(window)
+    return window
+
+
+def table_texts(table, column=0):
+    return [table.item(row, column).text() for row in range(table.rowCount())]
+
+
+def test_general_tab_matches_core(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    balance = dialogue_balance(SAMPLE_TEXT)
+    assert window.author_label.text() == f"Авторский текст: {balance.author_percent:.1f}%"
+    assert window.dialogue_label.text() == f"Диалоги: {balance.dialogue_percent:.1f}%"
+    percent = water_percentage(SAMPLE_TEXT)
+    assert window.water_label.text() == f"Процент стоп-слов: {percent:.1f}%"
+    assert window.water_level_label.text() == water_level(percent)
+
+
+def test_words_tab_top(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(1)
+    assert window.words_table.rowCount() > 0
+    first = window.words_table.item(0, 0).text()
+    assert first == "сигнал"  # 5 вхождений: топ тестовой книги
+
+
+def test_sentences_tab_and_preview(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(2)
+    assert window.sentences_table.rowCount() > 0
+    window.sentences_table.selectRow(0)
+    assert window.sentence_preview.toPlainText()
+
+
+def test_repetitions_tab(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(3)
+    words = table_texts(window.repetitions_table, column=1)
+    assert "мама" in words
+
+
+def test_heroes_tab_dynamic_columns(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(4)
+    assert window.heroes_table.columnCount() == 1  # до запуска анализа
+
+    window.heroes_edit.setText("Химик, Сигнал")
+    window.heroes_run_button.click()
+    headers = [
+        window.heroes_table.horizontalHeaderItem(i).text()
+        for i in range(window.heroes_table.columnCount())
+    ]
+    assert headers == ["Глава", "Химик", "Сигнал"]
+    assert window.heroes_table.rowCount() == len(
+        [c for c in window._chapters]
+    )
+    # Глава 2: Химик×1, «сигнал» подстрочно ×3 (как в core-тестах).
+    rows = {
+        window.heroes_table.item(r, 0).text(): (
+            window.heroes_table.item(r, 1).text(),
+            window.heroes_table.item(r, 2).text(),
+        )
+        for r in range(window.heroes_table.rowCount())
+    }
+    assert rows["Глава 2"] == ("1", "3")
+
+
+def test_proofread_tab_flags_double_space(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(5)
+    kinds = table_texts(window.proofread_table, column=0)
+    assert "Двойной пробел" in kinds  # «пришёл,  чтобы» в тестовом тексте

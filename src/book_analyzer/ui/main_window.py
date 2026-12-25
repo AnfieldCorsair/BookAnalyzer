@@ -1,0 +1,208 @@
+"""Главное окно: загрузка книги, базовая статистика, переходы в окна."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from book_analyzer import __version__
+from book_analyzer.config import ConfigManager
+from book_analyzer.core import basic_stats, format_int, format_reading_time, read_book
+from book_analyzer.ui.analytics_window import AnalyticsWindow
+from book_analyzer.ui.reader_window import ReaderWindow
+from book_analyzer.ui.settings_dialog import SettingsDialog
+from book_analyzer.ui.theme import get_stylesheet
+
+
+class MainWindow(QMainWindow):
+    """Главное окно приложения (аналог legacy `BookAnalyzerApp`)."""
+
+    def __init__(self, config: ConfigManager) -> None:
+        super().__init__()
+        self._config = config
+        self._text = ""
+        self._filepath: str | None = None
+        self._reader_window: ReaderWindow | None = None
+        self._analytics_window: AnalyticsWindow | None = None
+
+        self.setObjectName("mainWindow")
+        self.setWindowTitle(f"Анализатор текста — BookAnalyzer {__version__}")
+        self.resize(560, 640)
+        self._build_ui()
+        self.apply_theme()
+
+    # --- UI ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setObjectName("centralWidget")
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+
+        top = QHBoxLayout()
+        top.addStretch()
+        self.settings_button = QPushButton("Настройки")
+        self.settings_button.setObjectName("settingsButton")
+        self.settings_button.clicked.connect(self.open_settings)
+        top.addWidget(self.settings_button)
+        layout.addLayout(top)
+
+        file_group = QGroupBox("Файл")
+        file_layout = QHBoxLayout(file_group)
+        self.open_button = QPushButton("Загрузить .txt")
+        self.open_button.setObjectName("openFileButton")
+        self.open_button.clicked.connect(self.open_file_dialog)
+        file_layout.addWidget(self.open_button)
+        self.filename_label = QLabel("Файл не выбран")
+        self.filename_label.setObjectName("fileNameLabel")
+        file_layout.addWidget(self.filename_label)
+        layout.addWidget(file_group)
+
+        stats_group = QGroupBox("Статистика")
+        stats_layout = QVBoxLayout(stats_group)
+        self.stat_labels: dict[str, QLabel] = {}
+        for key, caption, object_name in [
+            ("chars", "Символов:", "statChars"),
+            ("words", "Слов:", "statWords"),
+            ("pages_a4", "Листов A4:", "statPagesA4"),
+            ("pages_a5", "Листов A5:", "statPagesA5"),
+            ("time", "Время чтения:", "statTime"),
+        ]:
+            row = QHBoxLayout()
+            row.addWidget(QLabel(caption))
+            row.addStretch()
+            value = QLabel("---")
+            value.setObjectName(object_name)
+            row.addWidget(value)
+            stats_layout.addLayout(row)
+            self.stat_labels[key] = value
+        layout.addWidget(stats_group)
+        layout.addStretch()
+
+        self.analytics_button = QPushButton("Лаборатория текста")
+        self.analytics_button.setObjectName("analyticsButton")
+        self.analytics_button.clicked.connect(self.open_analytics)
+        layout.addWidget(self.analytics_button)
+
+        self.reader_button = QPushButton("Читать с начала")
+        self.reader_button.setObjectName("readerButton")
+        self.reader_button.setProperty("primary", True)
+        self.reader_button.clicked.connect(self.open_reader)
+        layout.addWidget(self.reader_button)
+
+        self.continue_button = QPushButton("Продолжить с закладки")
+        self.continue_button.setObjectName("continueBookmarkButton")
+        self.continue_button.clicked.connect(self.open_bookmark)
+        self.continue_button.setVisible(False)
+        layout.addWidget(self.continue_button)
+
+        self.statusBar().showMessage("Загрузите .txt-книгу, чтобы начать")
+
+    # --- Тема ------------------------------------------------------------------
+
+    def apply_theme(self) -> None:
+        theme = str(self._config.get("current_theme") or "Dark")
+        self.setStyleSheet(get_stylesheet(theme))
+
+    # --- Загрузка и статистика ---------------------------------------------------
+
+    def open_file_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Открыть книгу", "", "Text Files (*.txt)"
+        )
+        if path:
+            self.load_book(path)
+
+    def load_book(self, path: str | Path) -> bool:
+        """Загрузить книгу с диска (UTF-8 → CP1251); False при ошибке чтения."""
+        try:
+            text = read_book(path)
+        except Exception as exc:  # noqa: BLE001 -legacy показывал текст ошибки
+            QMessageBox.critical(self, "Ошибка", str(exc))
+            return False
+        self.load_text(text, str(path))
+        return True
+
+    def load_text(self, text: str, filepath: str | None = None) -> None:
+        """Установить текст книги (для тестовой загрузки без диалога файла)."""
+        self._text = text
+        self._filepath = filepath
+        self.filename_label.setText(
+            Path(filepath).name if filepath else "Файл не выбран"
+        )
+        stats = basic_stats(text)
+        self.stat_labels["chars"].setText(format_int(stats.chars))
+        self.stat_labels["words"].setText(format_int(stats.words))
+        self.stat_labels["pages_a4"].setText(str(stats.pages_a4))
+        self.stat_labels["pages_a5"].setText(str(stats.pages_a5))
+        self.stat_labels["time"].setText(format_reading_time(stats.reading_minutes))
+        self._refresh_bookmark_button()
+        if filepath:
+            self.statusBar().showMessage(f"Загружено: {Path(filepath).name}")
+
+    def _refresh_bookmark_button(self) -> None:
+        has_bookmark = bool(
+            self._filepath and self._config.get_bookmark(self._filepath)
+        )
+        self.continue_button.setVisible(has_bookmark)
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @property
+    def filepath(self) -> str | None:
+        return self._filepath
+
+    # --- Окна --------------------------------------------------------------------
+
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self._config, self)
+        if dialog.exec() == SettingsDialog.DialogCode.Accepted:
+            # В отличие от legacy, виджеты не пересоздаются — только QSS.
+            self.apply_theme()
+            self.statusBar().showMessage("Настройки сохранены")
+
+    def open_reader(self) -> ReaderWindow | None:
+        if not self._text:
+            return None
+        self._reader_window = ReaderWindow(
+            self, self._text, self._config, self._filepath
+        )
+        self._reader_window.show()
+        return self._reader_window
+
+    def open_bookmark(self) -> ReaderWindow | None:
+        if not self._filepath or not self._text:
+            return None
+        bookmark = self._config.get_bookmark(self._filepath)
+        if not bookmark:
+            return None
+        self._reader_window = ReaderWindow(
+            self,
+            self._text,
+            self._config,
+            self._filepath,
+            int(bookmark.get("chapter", 0)),
+            float(bookmark.get("yview", 0.0)),
+        )
+        self._reader_window.show()
+        return self._reader_window
+
+    def open_analytics(self) -> AnalyticsWindow | None:
+        if not self._text:
+            return None
+        self._analytics_window = AnalyticsWindow(self, self._text, self._config)
+        self._analytics_window.show()
+        return self._analytics_window

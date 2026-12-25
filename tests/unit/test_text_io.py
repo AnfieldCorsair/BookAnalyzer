@@ -4,7 +4,7 @@ from book_analyzer.core import decode_book_bytes, read_book
 
 
 def test_decode_utf8():
-    assert decode_book_bytes("Привет, мир!".encode("utf-8")) == "Привет, мир!"
+    assert decode_book_bytes("Привет, мир!".encode()) == "Привет, мир!"
 
 
 def test_decode_cp1251_fallback():

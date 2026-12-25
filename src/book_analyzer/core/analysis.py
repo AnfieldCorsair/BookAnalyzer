@@ -242,15 +242,14 @@ def proofread(text: str) -> list[ProofreadIssue]:
             )
 
         found = _MISSING_SPACE_RE.search(line)
-        if found:
-            # Проверка на числа в legacy недостижима (вторая группа —
-            # только буквы); сохранена для паритета с оригиналом.
-            if not (found.group(1) == "." and found.group(2).isdigit()):
-                issues.append(
-                    ProofreadIssue(
-                        MISSING_SPACE_LABEL,
-                        line.replace(found.group(0), f"{found.group(1)}|{found.group(2)}"),
-                        line_number,
-                    )
+        # Проверка на числа в legacy недостижима (вторая группа —
+        # только буквы); сохранена для паритета с оригиналом.
+        if found and not (found.group(1) == "." and found.group(2).isdigit()):
+            issues.append(
+                ProofreadIssue(
+                    MISSING_SPACE_LABEL,
+                    line.replace(found.group(0), f"{found.group(1)}|{found.group(2)}"),
+                    line_number,
                 )
+            )
     return issues
