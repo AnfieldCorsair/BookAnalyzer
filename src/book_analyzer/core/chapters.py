@@ -15,7 +15,47 @@ import re
 
 from .models import Chapter
 
-CHAPTER_PATTERN_TEMPLATE = r"^\s*{keyword}\s+[\d\.]+"
+# Порядковые числительные в заголовках глав: «Глава первая», «Chapter Two».
+_NUMERAL_WORDS = (
+    "первая", "первый", "первое", "вторая", "второй", "второе",
+    "третья", "третий", "третье", "четвёртая", "четвертая", "четвёртый",
+    "четвертое", "четвёртое", "пятая", "пятый", "пятое",
+    "шестая", "шестой", "шестое", "седьмая", "седьмой", "седьмое",
+    "восьмая", "восьмой", "восьмое", "девятая", "девятый", "девятое",
+    "десятая", "десятый", "десятое", "одиннадцатая", "одиннадцатый",
+    "двенадцатая", "двенадцатый", "тринадцатая", "тринадцатый",
+    "четырнадцатая", "четырнадцатый", "пятнадцатая", "пятнадцатый",
+    "шестнадцатая", "шестнадцатый", "семнадцатая", "семнадцатый",
+    "восемнадцатая", "восемнадцатый", "девятнадцатая", "девятнадцатый",
+    "двадцатая", "двадцатый",
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+    "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth",
+    "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth",
+    "nineteenth", "twentieth",
+    "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+    "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+)
+# Номер главы после ключевого слова: цифра (1.2), числительное словом или
+# римская цифра (только верхний регистр — иначе «civil» сочтётся римской).
+_NUMBER_PATTERN = (
+    rf"(?:[\d\.]+|(?:{'|'.join(_NUMERAL_WORDS)})\b|(?-i:[IVXLCDM]{{1,6}}))"
+)
+CHAPTER_PATTERN_TEMPLATE = r"^\s*{keyword}\s+" + _NUMBER_PATTERN
+
+
+def _chapter_pattern(keyword: str) -> re.Pattern:
+    """Скомпилировать шаблон заголовков для одного или нескольких ключевых слов.
+
+    ``keyword`` — слово или список через запятую/точку с запятой
+    (напр. ``"глава, часть"`` из настроек): книги с иерархией
+    «Часть → Глава» нарезаются по обеим границам.
+    """
+    words = [part.strip() for part in re.split(r"[,;]", keyword) if part.strip()]
+    if not words:
+        words = ["глава"]
+    alternation = "|".join(re.escape(word) for word in words)
+    return re.compile(rf"^\s*(?:{alternation})\s+{_NUMBER_PATTERN}", re.IGNORECASE)
 
 
 def split_chapters(
@@ -27,17 +67,17 @@ def split_chapters(
 ) -> list[Chapter]:
     """Разбить текст на главы по шаблону ``^\\s*<keyword>\\s+[\\d\\.]+``.
 
-    Заголовок — строка вида «Глава 12» / «Глава 1.2» (без учёта регистра,
-    ``keyword`` экранируется). Текст до первой главы (включая случай, когда
+    Заголовок — строка вида «Глава 12» / «Глава 1.2» / «Глава первая» /
+    «Chapter Two» (без учёта регистра; ``keyword`` может перечислять
+    несколько слов через запятую или точку с запятой, слова экранируются).
+    Текст до первой главы (включая случай, когда
     заголовков нет вовсе) попадает в вводную главу ``intro_title``;
     пустые строки перед первой главой вводную главу не создают, а
     заголовок в самом конце текста даёт последнюю (пустую) главу.
     Fallback-глава ``empty_title`` со всем текстом появляется только
     для пустого текста — как в legacy-аналитике.
     """
-    pattern = re.compile(
-        rf"^\s*{re.escape(keyword)}\s+[\d\.]+", re.IGNORECASE
-    )
+    pattern = _chapter_pattern(keyword)
     chapters: list[Chapter] = []
     current_title = intro_title
     current_content: list[str] = []

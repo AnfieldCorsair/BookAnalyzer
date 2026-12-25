@@ -49,8 +49,10 @@ def test_split_is_case_insensitive_and_uses_custom_keyword():
 
 
 def test_heading_without_number_is_not_a_chapter():
-    chapters = split_chapters("Глава первая\nТекст\nГлава 2\nДальше")
-    assert chapters[0] == Chapter("Вступление", "Глава первая\nТекст")
+    # «Глава о главном» — не заголовок (нет номера ни цифрой, ни словом);
+    # «Глава первая» с числительным — заголовок (см. тест ниже про слова).
+    chapters = split_chapters("Глава о главном\nТекст\nГлава 2\nДальше")
+    assert chapters[0] == Chapter("Вступление", "Глава о главном\nТекст")
     assert chapters[1].title == "Глава 2"
 
 
@@ -93,3 +95,26 @@ def test_chapters_containing_searches_bodies_only():
     ]
     assert chapters_containing(chapters, "ДОМ") == ["Глава 1"]
     assert chapters_containing(chapters, "") == []
+
+
+def test_split_word_numeral_chapters():
+    text = "Глава первая\nРаз\nГлава вторая\nДва\nЧасть третья\nТри\n"
+    chapters = split_chapters(text, "глава, часть")
+    assert [c.title for c in chapters] == ["Глава первая", "Глава вторая", "Часть третья"]
+    assert chapters[1].content == "Два"
+
+
+def test_split_english_and_roman_numerals():
+    text = "Chapter One\nFirst\nChapter IV\nFourth\nChapter 5\nFifth\n"
+    chapters = split_chapters(text, "chapter")
+    assert [c.title for c in chapters] == ["Chapter One", "Chapter IV", "Chapter 5"]
+
+
+def test_split_multiple_keywords_semicolon_and_default_fallback():
+    text = "Книга 1\nРаз\nГлава 2\nДва\n"
+    chapters = split_chapters(text, "книга; глава")
+    assert [c.title for c in chapters] == ["Книга 1", "Глава 2"]
+    # Пустой список ключевых слов откатывается к «глава».
+    assert split_chapters("Глава 1\nТекст\n", "")[0].title == "Глава 1"
+    # Прозаическая строка «Глава первая была…» — тоже граница (как и цифры раньше).
+    assert len(split_chapters("Глава первая была долгой\nТекст\n")) == 1

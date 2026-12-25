@@ -69,6 +69,10 @@ class SettingsDialog(QDialog):
 
         self.keyword_edit = QLineEdit(str(config.get("keyword") or ""))
         self.keyword_edit.setObjectName("keywordEdit")
+        self.keyword_edit.setToolTip(
+            "Одно слово или несколько через запятую: «глава, часть».\n"
+            "После слова допускаются номер, числительное («Глава первая») или римская цифра."
+        )
         form.addRow("Разделитель глав:", self.keyword_edit)
 
         theme_row = QWidget()
