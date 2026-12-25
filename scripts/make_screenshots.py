@@ -16,12 +16,15 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from book_analyzer.config import ConfigManager
@@ -39,6 +42,55 @@ DEMO_TEXT = """Преамбула автора про Химика и Сигна
 """
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "docs" / "screenshots"
+
+
+DEMO_TEXT_2 = """Тихий Дон
+Глава 1
+Дон течёт тихо, а казаки собираются у реки на рассвете.
+Глава 2
+Казаки молчат. Ветер несёт пыль с дальнего берега."""
+
+_CONTAINER_XML = """<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OPF/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>
+"""
+
+_OPF = """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Электронная Книга</dc:title>
+    <dc:creator>Автор Примеров</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="doc1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="cover-image" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/>
+  </manifest>
+  <spine><itemref idref="doc1"/></spine>
+</package>
+"""
+
+_CH1 = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Глава 1</title></head>
+<body><h1>Глава 1</h1><p>Текст электронной книги про сигналы и химиков.</p></body></html>
+"""
+
+
+def _write_demo_epub(path: Path) -> None:
+    """Минимальный EPUB с обложкой — карточка библиотеки в кадре главного окна."""
+    pixmap = QPixmap(60, 90)
+    pixmap.fill(QColor("#336699"))
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    pixmap.save(buffer, "JPG")
+    with zipfile.ZipFile(path, "w") as archive:
+        info = zipfile.ZipInfo("mimetype")
+        info.compress_type = zipfile.ZIP_STORED
+        archive.writestr(info, "application/epub+zip")
+        archive.writestr("META-INF/container.xml", _CONTAINER_XML)
+        archive.writestr("OPF/content.opf", _OPF)
+        archive.writestr("OPF/ch1.xhtml", _CH1)
+        archive.writestr("OPF/cover.jpg", bytes(buffer.data()))
 
 
 def grab(widget, name: str) -> Path:
@@ -59,9 +111,21 @@ def main() -> int:
     app.setApplicationName("BookAnalyzer")
 
     with tempfile.TemporaryDirectory() as tmp:
-        config = ConfigManager(Path(tmp) / "config.json")
+        tmp_path = Path(tmp)
+        config = ConfigManager(tmp_path / "config.json")
         window = MainWindow(config)
-        window.load_text(DEMO_TEXT, "demo.txt")
+        # Реальные файлы: библиотека на главном окне — карточки с метаданными.
+        demo_epub = tmp_path / "Электронная Книга.epub"
+        _write_demo_epub(demo_epub)
+        demo_two = tmp_path / "Тихий Дон.txt"
+        demo_two.write_text(DEMO_TEXT_2, encoding="utf-8")
+        demo_one = tmp_path / "Химик и Сигнал.txt"
+        demo_one.write_text(DEMO_TEXT, encoding="utf-8")
+        window.load_book(demo_epub)
+        window.load_book(demo_two)
+        window.load_book(demo_one)  # последняя — первой карточкой и в статистике
+        config.save_bookmark(str(demo_two), 1, 0.5)  # прогресс на карточке «Тихий Дон»
+        window._refresh_recent_books()
         window.resize(760, 760)
 
         OUT_DIR.mkdir(parents=True, exist_ok=True)
