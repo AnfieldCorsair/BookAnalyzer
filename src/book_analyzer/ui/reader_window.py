@@ -1056,15 +1056,18 @@ class ReaderWindow(QWidget):
         self._heading_blocks = self._find_heading_blocks()
 
     def _find_heading_blocks(self) -> list[int]:
-        """Номера блоков-заголовков глав в непрерывном документе (по порядку)."""
+        """Номера блоков-заголовков глав в непрерывном документе (по порядку).
+
+        Опираемся на офсеты сегментов, а не на сканирование блоков по
+        тексту: строка тела главы, совпадающая с заголовком следующей
+        главы, иначе утянула бы границу сегмента на целый абзац раньше.
+        """
+        document = self.text_area.document()
         found: list[int] = []
-        expected = 0
-        block = self.text_area.document().begin()
-        while block.isValid() and expected < len(self._chapters):
-            if block.text().strip() == self._chapters[expected].title:
+        for offset in self._segment_offsets:
+            block = document.findBlock(offset)
+            if block.isValid():
                 found.append(block.blockNumber())
-                expected += 1
-            block = block.next()
         return found
 
     def _top_block_number(self) -> int:
@@ -1273,12 +1276,12 @@ class ReaderWindow(QWidget):
             float(percent),
             QTextBlockFormat.LineHeightTypes.ProportionalHeight.value,
         )
+        # Один проход по всему документу: цикл по блокам с setBlockFormat
+        # на видимом документе даёт квадратичную инвалидацию раскладки
+        # (на книге в 5 МБ — ~100 с), selectAll укладывается в ~1 с.
         cursor = QTextCursor(document)
-        block = document.begin()
-        while block.isValid():
-            cursor.setPosition(block.position())
-            cursor.setBlockFormat(block_format)
-            block = block.next()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.setBlockFormat(block_format)
 
     def _on_typography_changed(self, *_args: object) -> None:
         if self._typography_syncing or not hasattr(self, "text_area"):
