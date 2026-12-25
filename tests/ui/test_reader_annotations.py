@@ -108,6 +108,8 @@ def test_create_in_continuous_mode_maps_to_chapter(qtbot, loaded_window):
     reader.continuous_mode_button.click()
     qtbot.processEvents() if hasattr(qtbot, "processEvents") else None
 
+    # Лента ленивая: глава 2 подгружается переходом к ней (как скроллом).
+    reader.load_chapter(2)
     select_quote(reader, 2, "Сигнала")
     annotation = reader.create_annotation_from_selection(color="blue")
 
@@ -435,3 +437,43 @@ def test_save_failure_warns_on_update_and_remove(
     assert reader.remove_annotation(annotation.id) is True
     titles = [w[1] for w in warnings]
     assert titles.count("Заметки не сохранены") == 2
+
+
+def test_chapter_text_not_tinted_by_cursor_format_after_annotation(
+    qtbot, loaded_window
+):
+    # Регрессия: setPlainText наследовал char-формат курсора — после
+    # зелёного выделения следующая глава заливалась его фоном целиком,
+    # а в непрерывном режиме зеленела вся лента.
+    from PySide6.QtCore import Qt
+
+    reader = open_sample_reader(loaded_window)
+    reader.load_chapter(1)
+    select_quote(reader, 1, "Химик")
+    assert reader.create_annotation_from_selection(color="green") is not None
+    # Курсор свёрнут внутри залитого диапазона — как после создания
+    # аннотации в UI (наследование идёт от формата виджета, не документа).
+    collapsed = QTextCursor(reader.text_area.document())
+    collapsed.setPosition(reader.text_area.textCursor().selectionStart())
+    reader.text_area.setTextCursor(collapsed)
+
+    def bg_style_at(pos):
+        doc = reader.text_area.document()
+        cursor = QTextCursor(doc)
+        cursor.setPosition(min(pos, doc.characterCount() - 1))
+        return cursor.charFormat().background().style()
+
+    reader.load_chapter(2)
+    assert bg_style_at(5) == Qt.BrushStyle.NoBrush  # чужая глава чистая
+
+    reader.load_chapter(1)
+    start = (
+        len(reader.chapters[1].title)
+        + 2
+        + reader.chapters[1].content.index("Химик")
+    )
+    assert bg_style_at(0) == Qt.BrushStyle.NoBrush  # заголовок не красится
+    assert bg_style_at(start + 1) != Qt.BrushStyle.NoBrush  # а само слово — да
+
+    reader.continuous_mode_button.click()
+    assert bg_style_at(0) == Qt.BrushStyle.NoBrush  # и лента не зеленеет целиком

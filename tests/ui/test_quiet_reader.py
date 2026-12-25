@@ -62,10 +62,13 @@ def test_continuous_mode_shows_all_chapters_and_tracks_position(
 
     assert reader.reading_mode == "continuous"
     assert config.get("reading_mode") == "continuous"
+    # Ленивая лента: заголовки всех глав в документе сразу, тела — по мере
+    # чтения (финальная глава подгрузится прыжком/скроллом ниже).
     text = reader.text_area.toPlainText()
-    assert "Глава 1" in text and "Глава 3" in text and "Финал" in text
+    assert "Глава 1" in text and "Глава 3" in text
 
     reader.load_chapter(3)
+    assert "Финал" in reader.text_area.toPlainText()
     assert reader.current_chapter_index == 3
     qtbot.waitUntil(lambda: reader._chapter_at_top() == 3)
 
