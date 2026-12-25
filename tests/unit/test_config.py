@@ -117,6 +117,7 @@ def test_set_many_updates_and_persists(tmp_path):
 def test_fonts_dir_next_to_config(tmp_path):
     manager = ConfigManager(tmp_path / "config.json")
     assert manager.fonts_dir == tmp_path / "fonts"
+    assert manager.annotations_path == tmp_path / "annotations.json"
 
 
 def test_book_typography_roundtrip_merges(tmp_path):
