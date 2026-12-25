@@ -39,8 +39,13 @@ from PySide6.QtWidgets import (
 )
 
 from book_analyzer import __version__
+from book_analyzer.annotations_store import AnnotationStore
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    BackupData,
+    BackupError,
+    BackupExportSummary,
+    BackupImportSummary,
     BookRecord,
     Chapter,
     ImportSummary,
@@ -55,8 +60,10 @@ from book_analyzer.core import (
     format_reading_time,
     iter_book_files,
     parse_fb2,
+    read_backup_zip,
     read_book_full_detailed,
     split_chapters,
+    write_backup_zip,
 )
 from book_analyzer.core.library import utc_now_iso
 from book_analyzer.library_store import LibraryStore
@@ -126,6 +133,20 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         top.addStretch()
+        self.backup_export_button = QPushButton("Экспорт бэкапа…")
+        self.backup_export_button.setObjectName("backupExportButton")
+        self.backup_export_button.setToolTip(
+            "Сохранить одним ZIP-архивом библиотеку, заметки и обложки"
+        )
+        self.backup_export_button.clicked.connect(self.open_export_backup_dialog)
+        top.addWidget(self.backup_export_button)
+        self.backup_import_button = QPushButton("Импорт бэкапа…")
+        self.backup_import_button.setObjectName("backupImportButton")
+        self.backup_import_button.setToolTip(
+            "Добавить в библиотеку данные из ранее сохранённой резервной копии"
+        )
+        self.backup_import_button.clicked.connect(self.open_import_backup_dialog)
+        top.addWidget(self.backup_import_button)
         self.settings_button = QPushButton("Настройки")
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.clicked.connect(self.open_settings)
@@ -720,6 +741,144 @@ class MainWindow(QMainWindow):
             for path, error in summary.errors[:5]:
                 lines.append(f"• {Path(path).name}: {error}")
         QMessageBox.information(self, "Импорт папки", "\n".join(lines))
+        return summary
+
+    # --- резервная копия библиотеки (ZIP) -----------------------------------
+
+    def export_backup(self, path: str | Path) -> BackupExportSummary:
+        """Собрать текущие библиотеку/заметки/обложки в ZIP по ``path``."""
+        books = self._library.list_books()
+        covers: dict[str, bytes] = {}
+        for record in books:
+            cover_path = self._library.cover_path(record)
+            if cover_path is None:
+                continue
+            try:
+                covers[cover_path.name] = cover_path.read_bytes()
+            except OSError as exc:
+                logger.warning("Обложка %s не прочитана для бэкапа: %s", cover_path, exc)
+        annotations = AnnotationStore(self._config.annotations_path).all()
+        return write_backup_zip(
+            path, books, annotations, covers, app_version=__version__
+        )
+
+    def import_backup(self, path: str | Path) -> BackupImportSummary:
+        """Прочитать ZIP-бэкап и слить его с текущей библиотекой."""
+        return self.apply_backup_import(read_backup_zip(path))
+
+    def apply_backup_import(self, data: BackupData) -> BackupImportSummary:
+        """Слияние без дублей: книги — upsert по book_id, заметки — add_many.
+
+        Обложки пишутся файлами до upsert: запись из архива уже называет
+        файл, который мы только что положили в covers/.
+        """
+        covers_written = 0
+        for name, blob in data.covers.items():
+            if self._library.write_cover_file(name, blob):
+                covers_written += 1
+        books_added = 0
+        books_updated = 0
+        for record in data.books:
+            if self._library.get(record.book_id) is not None:
+                books_updated += 1
+            else:
+                books_added += 1
+            self._library.upsert(record, save=False)
+        if data.books:
+            self._library.save()
+            if self._library.last_save_error:
+                logger.warning(
+                    "Библиотека после импорта бэкапа не сохранена: %s",
+                    self._library.last_save_error,
+                )
+        annotations_added = 0
+        if data.annotations:
+            store = AnnotationStore(self._config.annotations_path)
+            annotations_added = store.add_many(list(data.annotations))
+        self._refresh_recent_books()
+        return BackupImportSummary(
+            books_added=books_added,
+            books_updated=books_updated,
+            annotations_added=annotations_added,
+            covers_written=covers_written,
+            skipped_books=data.skipped_books,
+            skipped_annotations=data.skipped_annotations,
+            skipped_covers=data.skipped_covers,
+        )
+
+    def open_export_backup_dialog(self) -> BackupExportSummary | None:
+        """Выбор файла + экспорт с итоговым сообщением."""
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        suggested = str(Path.home() / f"bookanalyzer-backup-{stamp}.zip")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить резервную копию", suggested, "ZIP-архив (*.zip)"
+        )
+        if not path:
+            return None
+        if not path.casefold().endswith(".zip"):
+            path += ".zip"
+        try:
+            summary = self.export_backup(path)
+        except BackupError as exc:
+            QMessageBox.critical(self, "Резервная копия", str(exc))
+            return None
+        QMessageBox.information(
+            self,
+            "Резервная копия",
+            f"Сохранено в {path}:\n"
+            f"• книг: {summary.books}\n"
+            f"• заметок: {summary.annotations}\n"
+            f"• обложек: {summary.covers}",
+        )
+        return summary
+
+    def open_import_backup_dialog(self) -> BackupImportSummary | None:
+        """Выбор архива, подтверждение по манифесту и слияние с библиотекой."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Резервная копия BookAnalyzer",
+            "",
+            "ZIP-архив резервной копии (*.zip);;Все файлы (*)",
+        )
+        if not path:
+            return None
+        try:
+            data = read_backup_zip(path)
+        except BackupError as exc:
+            QMessageBox.critical(self, "Импорт резервной копии", str(exc))
+            return None
+        when = data.exported_at or "неизвестна"
+        answer = QMessageBox.question(
+            self,
+            "Импорт резервной копии",
+            f"В архиве (экспорт: {when}):\n"
+            f"• книг: {len(data.books)}\n"
+            f"• заметок: {len(data.annotations)}\n"
+            f"• обложек: {len(data.covers)}\n\n"
+            "Добавить в текущую библиотеку? "
+            "Уже имеющиеся книги и заметки не будут продублированы.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
+        summary = self.apply_backup_import(data)
+        lines = [
+            f"Добавлено книг: {summary.books_added}",
+            f"Обновлено уже бывших в библиотеке: {summary.books_updated}",
+            f"Добавлено заметок: {summary.annotations_added}",
+            f"Записано обложек: {summary.covers_written}",
+        ]
+        skipped = (
+            summary.skipped_books
+            + summary.skipped_annotations
+            + summary.skipped_covers
+        )
+        if skipped:
+            lines.append(
+                f"Пропущено битых записей: {skipped} "
+                f"(книг {summary.skipped_books}, заметок "
+                f"{summary.skipped_annotations}, обложек {summary.skipped_covers})"
+            )
+        QMessageBox.information(self, "Импорт резервной копии", "\n".join(lines))
         return summary
 
     def _refresh_recent_books(self) -> None:

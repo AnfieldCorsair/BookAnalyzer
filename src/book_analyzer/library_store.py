@@ -205,6 +205,23 @@ class LibraryStore:
             return ""
         return filename
 
+    def write_cover_file(self, filename: str, data: bytes) -> bool:
+        """Записать файл обложки извне (импорт резервной копии) в ``covers/``.
+
+        Имя сводится к базовому (без каталогов), пустые и oversized байты
+        отклоняются; ``False`` + лог при отказе — вызывающий считает итог.
+        """
+        name = Path(filename).name
+        if not name or not data or len(data) > MAX_COVER_SIZE:
+            return False
+        try:
+            self.covers_dir.mkdir(parents=True, exist_ok=True)
+            (self.covers_dir / name).write_bytes(data)
+        except OSError as exc:
+            logger.warning("Не удалось записать обложку %s: %s", name, exc)
+            return False
+        return True
+
     def _delete_cover_file(self, filename: str) -> None:
         if not filename:
             return
