@@ -41,7 +41,7 @@ artifacts = ["src/book_analyzer/assets/fonts/*.ttf", "src/book_analyzer/assets/f
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 markers = [
     "ui: тесты PySide6-UI (требуют pytest-qt; ядро их не использует)",
 ]

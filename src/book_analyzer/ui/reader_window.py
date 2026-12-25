@@ -170,6 +170,8 @@ class ReaderWindow(QWidget):
         filepath: str | None = None,
         start_chapter: int = 0,
         start_yview: float = 0.0,
+        *,
+        chapters: list[Chapter] | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
@@ -177,11 +179,16 @@ class ReaderWindow(QWidget):
         self._filepath = filepath
         self._full_text = text
         self._keyword = str(config.get("keyword") or "глава")
-        self._chapters: list[Chapter] = split_chapters(
-            text,
-            self._keyword,
-            intro_title="Вступление / Без названия",
-            empty_title="Весь текст / Без глав",
+        # EPUB приносит главы готовыми (по spine); .txt режется по keyword.
+        self._chapters: list[Chapter] = (
+            list(chapters)
+            if chapters
+            else split_chapters(
+                text,
+                self._keyword,
+                intro_title="Вступление / Без названия",
+                empty_title="Весь текст / Без глав",
+            )
         )
         self._current_index = 0
         self._loading = False

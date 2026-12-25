@@ -25,10 +25,11 @@ from PySide6.QtWidgets import (
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    Chapter,
     basic_stats,
     format_int,
     format_reading_time,
-    read_book,
+    read_book_full,
     split_chapters,
 )
 from book_analyzer.ui.analytics_window import AnalyticsWindow
@@ -48,6 +49,7 @@ class MainWindow(QMainWindow):
         ensure_fonts_registered(config)
         self._text = ""
         self._filepath: str | None = None
+        self._book_chapters: list[Chapter] | None = None
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
 
@@ -68,7 +70,7 @@ class MainWindow(QMainWindow):
         self.home_page = self._build_home_page()
         self._stack.addWidget(self.home_page)
         self.setCentralWidget(self._stack)
-        self.statusBar().showMessage("Загрузите .txt-книгу, чтобы начать")
+        self.statusBar().showMessage("Загрузите книгу (.txt или .epub), чтобы начать")
 
     def _build_home_page(self) -> QWidget:
         central = QWidget()
@@ -85,7 +87,7 @@ class MainWindow(QMainWindow):
 
         file_group = QGroupBox("Файл")
         file_layout = QHBoxLayout(file_group)
-        self.open_button = QPushButton("Загрузить .txt")
+        self.open_button = QPushButton("Загрузить книгу")
         self.open_button.setObjectName("openFileButton")
         self.open_button.clicked.connect(self.open_file_dialog)
         file_layout.addWidget(self.open_button)
@@ -155,27 +157,32 @@ class MainWindow(QMainWindow):
 
     def open_file_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Открыть книгу", "", "Text Files (*.txt)"
+            self, "Открыть книгу", "", "Книги (*.txt *.epub)"
         )
         if path:
             self.load_book(path)
 
     def load_book(self, path: str | Path) -> bool:
-        """Загрузить книгу с диска (UTF-8 → CP1251); False при ошибке чтения."""
+        """Загрузить книгу с диска (.txt/.epub); False при ошибке чтения."""
         try:
-            text = read_book(path)
+            text, chapters = read_book_full(path)
         except Exception as exc:  # noqa: BLE001 -legacy показывал текст ошибки
             QMessageBox.critical(self, "Ошибка", str(exc))
             return False
-        self.load_text(text, str(path))
+        self.load_text(text, str(path), chapters=chapters)
         return True
 
     def load_text(
-        self, text: str, filepath: str | None = None, record_recent: bool = True
+        self,
+        text: str,
+        filepath: str | None = None,
+        record_recent: bool = True,
+        chapters: list[Chapter] | None = None,
     ) -> None:
         """Установить текст книги (для тестовой загрузки без диалога файла)."""
         self._text = text
         self._filepath = filepath
+        self._book_chapters = list(chapters) if chapters else None
         self.filename_label.setText(
             Path(filepath).name if filepath else "Файл не выбран"
         )
@@ -192,7 +199,9 @@ class MainWindow(QMainWindow):
                 keyword = str(self._config.get("keyword") or "глава")
                 self._record_recent_book(
                     filepath,
-                    chapters=len(split_chapters(text, keyword)),
+                    chapters=len(self._book_chapters)
+                    if self._book_chapters
+                    else len(split_chapters(text, keyword)),
                     words=stats.words,
                 )
 
@@ -279,10 +288,10 @@ class MainWindow(QMainWindow):
         if not isinstance(last, str) or not Path(last).is_file():
             return
         try:
-            text = read_book(last)
+            text, chapters = read_book_full(last)
         except Exception:  # noqa: BLE001 - автозагрузка не должна ронять старт
             return
-        self.load_text(text, last, record_recent=False)
+        self.load_text(text, last, record_recent=False, chapters=chapters)
         if self._config.get_bookmark(last):
             self.open_bookmark()
 
@@ -355,7 +364,13 @@ class MainWindow(QMainWindow):
         if not self._text:
             return None
         return self._show_reader(
-            ReaderWindow(self, self._text, self._config, self._filepath)
+            ReaderWindow(
+                self,
+                self._text,
+                self._config,
+                self._filepath,
+                chapters=self._book_chapters,
+            )
         )
 
     def open_bookmark(self) -> ReaderWindow | None:
@@ -372,6 +387,7 @@ class MainWindow(QMainWindow):
                 self._filepath,
                 int(bookmark.get("chapter", 0)),
                 float(bookmark.get("yview", 0.0)),
+                chapters=self._book_chapters,
             )
         )
 
