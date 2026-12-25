@@ -11,12 +11,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QKeySequenceEdit,
+    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
@@ -155,6 +158,43 @@ class SettingsDialog(QDialog):
             self.line_spacing_spin.setValue(120)
         form.addRow("Интервал строк:", self.line_spacing_spin)
 
+        # Редактор горячих клавиш читалки (#26): по одной основной
+        # последовательности на действие; пусто — действие отключено,
+        # кнопка «Сбросить» возвращает дефолты карты читалки.
+        from book_analyzer.ui.reader_window import (
+            READER_SHORTCUT_DEFAULTS,
+            READER_SHORTCUT_LABELS,
+            load_reader_shortcuts,
+        )
+
+        shortcuts_title = QLabel("Горячие клавиши читалки:")
+        shortcuts_title.setObjectName("shortcutsTitle")
+        layout.addWidget(shortcuts_title)
+        current_shortcuts = load_reader_shortcuts(config)
+        self.shortcut_edits: dict[str, QKeySequenceEdit] = {}
+        for action, label in READER_SHORTCUT_LABELS.items():
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addWidget(QLabel(label))
+            edit = QKeySequenceEdit()
+            edit.setObjectName(f"shortcutEdit_{action}")
+            bound = sorted(current_shortcuts.get(action, ()))
+            if bound:
+                edit.setKeySequence(QKeySequence(bound[0]))
+            edit.setToolTip(
+                "Основная последовательность действия; пустое поле отключает "
+                "действие. По умолчанию: "
+                + ", ".join(READER_SHORTCUT_DEFAULTS[action])
+            )
+            row_layout.addWidget(edit)
+            form.addRow(row)
+            self.shortcut_edits[action] = edit
+        self.shortcuts_reset_button = QPushButton("Сбросить горячие клавиши")
+        self.shortcuts_reset_button.setObjectName("shortcutsResetButton")
+        self.shortcuts_reset_button.clicked.connect(self._reset_shortcuts)
+        layout.addWidget(self.shortcuts_reset_button)
+
         self.save_button = QPushButton("Сохранить и применить")
         self.save_button.setObjectName("saveSettingsButton")
         self.save_button.clicked.connect(self.save_and_apply)
@@ -190,6 +230,24 @@ class SettingsDialog(QDialog):
         except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "Шрифт", str(exc))
 
+    def _reset_shortcuts(self) -> None:
+        """Вернуть редакторы к дефолтной карте читалки (сохранится при «Сохранить»)."""
+        from book_analyzer.ui.reader_window import READER_SHORTCUT_DEFAULTS
+
+        for action, edit in self.shortcut_edits.items():
+            defaults = READER_SHORTCUT_DEFAULTS[action]
+            edit.setKeySequence(QKeySequence(defaults[0]) if defaults else QKeySequence())
+
+    def _collected_shortcuts(self) -> dict[str, list[str]]:
+        """Действие → [последовательность] или [] при пустом редакторе."""
+        collected: dict[str, list[str]] = {}
+        for action, edit in self.shortcut_edits.items():
+            text = edit.keySequence().toString(
+                QKeySequence.SequenceFormat.PortableText
+            )
+            collected[action] = [text] if text else []
+        return collected
+
     def save_and_apply(self) -> None:
         """Сохранить все поля в конфиг одним обновлением файла.
 
@@ -211,6 +269,7 @@ class SettingsDialog(QDialog):
                 "font_family": self.font_combo.currentText(),
                 "font_size": self.font_size_spin.value(),
                 "line_spacing": self.line_spacing_spin.value(),
+                "reader_shortcuts": self._collected_shortcuts(),
             }
         )
         self.accept()
