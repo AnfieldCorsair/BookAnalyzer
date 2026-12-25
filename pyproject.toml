@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "book-analyzer"
-version = "1.0.0a1"  # PEP 440: первая альфа для 1.0 (= 1.0.0-alpha.1)
+version = "1.0.0a2"  # PEP 440: вторая альфа для 1.0 (= 1.0.0-alpha.2)
 description = "Настольное приложение для чтения и анализа художественных .txt-текстов"
 readme = "README.md"
 requires-python = ">=3.10"
