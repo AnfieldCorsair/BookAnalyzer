@@ -6,6 +6,7 @@ PySide6 UI использует этот пакет как единственн�
 """
 
 from .analysis import (
+    ANALYSIS_ALGORITHM_VERSION,
     DOUBLE_SPACE_LABEL,
     MISSING_SPACE_LABEL,
     SPACE_BEFORE_PUNCT_LABEL,
@@ -42,9 +43,11 @@ from .backup import (
     write_backup_zip,
 )
 from .chapters import (
+    chapter_groups,
     chapters_containing,
     clamp_chapter_index,
     find_occurrences,
+    group_micro_chapters,
     split_chapters,
 )
 from .epub import (
@@ -132,6 +135,7 @@ from .text_io import (
 )
 
 __all__ = [
+    "ANALYSIS_ALGORITHM_VERSION",
     "BACKUP_FORMAT",
     "BACKUP_VERSION",
     "BOOK_SUFFIXES",
@@ -184,6 +188,7 @@ __all__ = [
     "book_id_for_path",
     "book_reading_totals",
     "build_record",
+    "chapter_groups",
     "chapter_spans",
     "chapters_containing",
     "clamp_chapter_index",
@@ -206,6 +211,7 @@ __all__ = [
     "find_repetitions",
     "format_int",
     "format_reading_time",
+    "group_micro_chapters",
     "guess_title",
     "html_to_text",
     "is_epub_bytes",

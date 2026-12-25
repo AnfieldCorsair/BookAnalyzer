@@ -136,6 +136,11 @@ class ConfigManager:
         return self.path.parent / "annotations.json"
 
     @property
+    def undo_journal_path(self) -> Path:
+        """Журнал отмен заметок рядом с ``config.json`` (см. annotations_store)."""
+        return self.path.parent / "annotations_undo.json"
+
+    @property
     def library_path(self) -> Path:
         """Файл библиотеки книг рядом с ``config.json`` (см. library_store)."""
         return self.path.parent / "library.json"
