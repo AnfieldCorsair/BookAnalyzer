@@ -91,7 +91,7 @@ def test_extract_epub_and_fb2_have_chapters():
     fb2 = extract_document(make_fb2_bytes(), "book.fb2")
     assert fb2.format == "fb2" and fb2.title == "Тестовая книга ФБ2"
     zipped = extract_document(make_fb2_zip_bytes(), "book.fb2.zip")
-    assert zipped.format == "fb2" and len(zipped.chapters or ()) == 2
+    assert zipped.format == "fb2" and len(zipped.chapters or ()) == 3  # с вложенным «Подразделом» (#20)
 
 
 def test_extract_html_docx_odt_rtf():

@@ -22,7 +22,7 @@ def test_load_fb2_book_into_reader_and_library(main_window, tmp_path):
     reader = main_window.open_reader()
 
     assert reader is not None
-    assert [c.title for c in reader.chapters] == ["Глава 1", "Глава вторая"]
+    assert [c.title for c in reader.chapters] == ["Глава 1", "Подраздел", "Глава вторая"]  # #20: вложенная секция — своя глава
     assert "Химик сказал" in reader.chapters[0].content
 
     record = main_window.library_books()[0]
@@ -40,5 +40,5 @@ def test_load_fb2_zip_into_reader(main_window, tmp_path):
     reader = main_window.open_reader()
 
     assert reader is not None
-    assert reader.chapters[1].title == "Глава вторая"
+    assert reader.chapters[2].title == "Глава вторая"
     assert main_window.library_books()[0].format == "fb2"
