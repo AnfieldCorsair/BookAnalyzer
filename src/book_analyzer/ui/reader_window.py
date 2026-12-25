@@ -66,6 +66,7 @@ from book_analyzer.core import (
     chapter_groups,
     chapter_spans,
     chapters_containing,
+    count_in_book,
     create_anchor,
     export_markdown,
     format_reading_time,
@@ -252,6 +253,9 @@ class ReaderWindow(QWidget):
         self._typography_syncing = False
         self._highlight_selections: list[QTextEdit.ExtraSelection] = []
         self._search_hits: list[BookSearchHit] = []
+        self._search_total = 0
+        self._search_shown = 0
+        self._last_search: tuple[str, bool, bool] | None = None
         self._search_spans: list[tuple[int, int]] | None = None
         self._reading_mode = (
             "continuous" if str(config.get("reading_mode") or "") == "continuous" else "chapters"
@@ -382,6 +386,13 @@ class ReaderWindow(QWidget):
         self.search_whole_word_box.setObjectName("searchWholeWordBox")
         self.search_whole_word_box.setToolTip("Совпадение только целым словом")
         toolbar.addWidget(self.search_whole_word_box)
+        self.search_clear_button = QPushButton("Очистить")
+        self.search_clear_button.setObjectName("searchClearButton")
+        self.search_clear_button.setToolTip(
+            "Сбросить запрос поиска и забыть его для этой книги"
+        )
+        self.search_clear_button.clicked.connect(self._clear_search_memory)
+        toolbar.addWidget(self.search_clear_button)
         toolbar.addStretch()
         self.continuous_mode_button = QPushButton("Лента")
         self.continuous_mode_button.setObjectName("continuousModeButton")
@@ -447,16 +458,20 @@ class ReaderWindow(QWidget):
         self.search_results_list.setMaximumHeight(190)
         self.search_results_list.itemClicked.connect(self._on_search_result_clicked)
         search_panel_layout.addWidget(self.search_results_list)
+        self.search_more_button = QPushButton("Показать ещё")
+        self.search_more_button.setObjectName("searchMoreButton")
+        self.search_more_button.setVisible(False)
+        self.search_more_button.clicked.connect(self._load_next_search_page)
+        search_panel_layout.addWidget(self.search_more_button)
         self.search_results_panel.setVisible(False)
         right_layout.addWidget(self.search_results_panel)
-        # Волна E: прошлый запрос глобального поиска вспоминается между заходами.
-        saved_query = self._config.get("reader_search_query")
-        if isinstance(saved_query, str) and saved_query:
-            self.search_edit.setText(saved_query)
-        self.search_case_box.setChecked(bool(self._config.get("reader_search_case")))
-        self.search_whole_word_box.setChecked(
-            bool(self._config.get("reader_search_whole_word"))
-        )
+        # Запрос глобального поиска вспоминается для этой книги (#22:
+        # память по книге; legacy-глобальный — только fallback).
+        saved_search = self._saved_search_for_book()
+        if saved_search.get("query"):
+            self.search_edit.setText(str(saved_search["query"]))
+        self.search_case_box.setChecked(bool(saved_search.get("case")))
+        self.search_whole_word_box.setChecked(bool(saved_search.get("whole_word")))
 
         self.text_area = QTextEdit()
         self.text_area.setObjectName("readerText")
@@ -2017,6 +2032,72 @@ class ReaderWindow(QWidget):
         if hits:
             self.jump_to_search_hit(hits[0])
 
+    # --- память поиска по книге (#22) ------------------------------------
+
+    _SEARCH_MEMORY_MAX_BOOKS = 50
+    SEARCH_PAGE_SIZE = 200
+
+    def _search_memory_key(self) -> str:
+        return self._book_id or self._filepath or ""
+
+    def _saved_search_for_book(self) -> dict:
+        """Сохранённый запрос этой книги; legacy-глобальный — fallback."""
+        key = self._search_memory_key()
+        store = self._config.get("reader_search_by_book")
+        if key and isinstance(store, dict):
+            entry = store.get(key)
+            if isinstance(entry, dict) and entry.get("query"):
+                return entry
+        legacy_query = self._config.get("reader_search_query")
+        if isinstance(legacy_query, str) and legacy_query:
+            return {
+                "query": legacy_query,
+                "case": bool(self._config.get("reader_search_case")),
+                "whole_word": bool(self._config.get("reader_search_whole_word")),
+            }
+        return {}
+
+    def _remember_search(self, query: str, case: bool, whole_word: bool) -> None:
+        """Запомнить запрос для этой книги (+ legacy-зеркало последнего)."""
+        self._config.set("reader_search_query", query)
+        self._config.set("reader_search_case", case)
+        self._config.set("reader_search_whole_word", whole_word)
+        key = self._search_memory_key()
+        if not key:
+            return
+        store = self._config.get("reader_search_by_book")
+        store = dict(store) if isinstance(store, dict) else {}
+        store.pop(key, None)
+        store[key] = {"query": query, "case": case, "whole_word": whole_word}
+        while len(store) > self._SEARCH_MEMORY_MAX_BOOKS:
+            store.pop(next(iter(store)))
+        self._config.set("reader_search_by_book", store)
+
+    def _forget_search_for_book(self) -> None:
+        """Забыть сохранённый запрос этой книги (кнопка «Очистить»)."""
+        key = self._search_memory_key()
+        store = self._config.get("reader_search_by_book")
+        if key and isinstance(store, dict) and key in store:
+            store = dict(store)
+            del store[key]
+            self._config.set("reader_search_by_book", store)
+        self._config.set("reader_search_query", "")
+        self._config.set("reader_search_case", False)
+        self._config.set("reader_search_whole_word", False)
+
+    def _clear_search_memory(self) -> None:
+        """Сбросить запрос, результаты и память этой книги."""
+        self._forget_search_for_book()
+        self.search_edit.clear()
+        self.search_results_list.clear()
+        self._search_hits = []
+        self._search_total = 0
+        self._search_shown = 0
+        self._last_search = None
+        self.search_more_button.setVisible(False)
+        self.search_summary_label.setText("")
+        self.search_results_panel.setVisible(False)
+
     def run_global_search(
         self,
         query: str | None = None,
@@ -2043,10 +2124,16 @@ class ReaderWindow(QWidget):
             if whole_word is None
             else whole_word
         )
-        # Запомнить запрос и опции: следующий заход в книгу продолжит с них (E).
-        self._config.set("reader_search_query", text_query)
-        self._config.set("reader_search_case", effective_case)
-        self._config.set("reader_search_whole_word", effective_whole)
+        # Запомнить запрос и опции для этой книги (#22; раньше — глобально).
+        self._remember_search(text_query, effective_case, effective_whole)
+        self._last_search = (text_query, effective_case, effective_whole)
+        # Точный счётчик без материализации сниппетов + первая страница (#22).
+        self._search_total = count_in_book(
+            self._full_text,
+            text_query,
+            case_sensitive=effective_case,
+            whole_word=effective_whole,
+        )
         hits = search_in_book(
             self._full_text,
             self._chapters,
@@ -2054,17 +2141,44 @@ class ReaderWindow(QWidget):
             case_sensitive=effective_case,
             whole_word=effective_whole,
             spans=self._extraction_spans,
+            limit=self.SEARCH_PAGE_SIZE,
         )
         self._search_hits = hits
+        self._search_shown = len(hits)
         # Спаны из извлечения (#21) — точные; иначе прежний подстрочный поиск.
         self._search_spans = (
             list(self._extraction_spans)
             if self._extraction_spans is not None
             else chapter_spans(self._full_text, self._chapters)
         )
-        self._populate_search_results(hits, text_query)
+        self._populate_search_results(hits, text_query, total=self._search_total)
+        self.search_more_button.setVisible(self._search_shown < self._search_total)
         self.search_results_panel.setVisible(True)
         return hits
+
+    def _load_next_search_page(self) -> None:
+        """Ленивая догрузка следующей страницы совпадений (кнопка «Показать ещё»)."""
+        if self._search_shown >= self._search_total or self._last_search is None:
+            return
+        query, case, whole = self._last_search
+        hits = search_in_book(
+            self._full_text,
+            self._chapters,
+            query,
+            case_sensitive=case,
+            whole_word=whole,
+            spans=self._extraction_spans,
+            limit=self.SEARCH_PAGE_SIZE,
+            offset=self._search_shown,
+        )
+        if not hits:
+            self.search_more_button.setVisible(False)
+            return
+        self._search_shown += len(hits)
+        self._search_hits.extend(hits)
+        self._append_search_groups(hits)
+        self.search_more_button.setVisible(self._search_shown < self._search_total)
+        self._update_search_summary(query, self._search_total, self._search_shown)
 
     def apply_search_query(
         self, query: str, *, whole_word: bool = False
@@ -2076,9 +2190,29 @@ class ReaderWindow(QWidget):
             self.jump_to_search_hit(hits[0])
         return hits
 
-    def _populate_search_results(
-        self, hits: list[BookSearchHit], query: str
-    ) -> None:
+    def _update_search_summary(self, query: str, total: int, shown: int) -> None:
+        """Сводка панели поиска: точное всего, при обрезке — и показано (#22)."""
+        if total == 0:
+            self.search_summary_label.setText(f"«{query}»: ничего не найдено")
+            return
+        chapter_count = len(
+            {hit.chapter_index for hit in self._search_hits}
+        )
+        text = (
+            f"«{query}»: {total} "
+            f"{_plural_ru(total, ('совпадение', 'совпадения', 'совпадений'))}"
+        )
+        if shown < total:
+            text += f" · показано {shown}"
+        elif chapter_count:
+            text += (
+                f" в {chapter_count} "
+                f"{_plural_ru(chapter_count, ('главе', 'главах', 'главах'))}"
+            )
+        self.search_summary_label.setText(text)
+
+    def _append_search_groups(self, hits: list[BookSearchHit]) -> None:
+        """Дописать группу хитов в список результатов (страница целиком)."""
         groups: dict[int | None, list[BookSearchHit]] = {}
         order: list[int | None] = []
         for hit in hits:
@@ -2108,16 +2242,12 @@ class ReaderWindow(QWidget):
                 item = QListWidgetItem(snippet)
                 item.setData(Qt.ItemDataRole.UserRole, hit)
                 self.search_results_list.addItem(item)
-        if hits:
-            chapter_count = len(order)
-            self.search_summary_label.setText(
-                f"«{query}»: {len(hits)} "
-                f"{_plural_ru(len(hits), ('совпадение', 'совпадения', 'совпадений'))} "
-                f"в {chapter_count} "
-                f"{_plural_ru(chapter_count, ('главе', 'главах', 'главах'))}"
-            )
-        else:
-            self.search_summary_label.setText(f"«{query}»: ничего не найдено")
+
+    def _populate_search_results(
+        self, hits: list[BookSearchHit], query: str, *, total: int | None = None
+    ) -> None:
+        self._append_search_groups(hits)
+        self._update_search_summary(query, total if total is not None else len(hits), len(hits))
 
     def _on_search_result_clicked(self, item: QListWidgetItem) -> None:
         hit = item.data(Qt.ItemDataRole.UserRole)

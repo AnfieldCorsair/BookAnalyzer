@@ -1729,11 +1729,15 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(reader)
         return reader
 
-    def _open_reader_with_query(self, query: str) -> None:
-        """Открыть читалку и найти слово из «Лаборатории текста» по всей книге."""
+    def _open_reader_with_query(self, query: str, exact_form: bool = True) -> None:
+        """Открыть читалку и найти слово из «Лаборатории текста» по всей книге.
+
+        ``exact_form`` — настройка «Точная форма слова» из аналитики (#22):
+        True — только целое слово, False — подстрока (все словоформы).
+        """
         reader = self.open_reader()
         if reader is not None:
-            reader.apply_search_query(query.strip(), whole_word=True)
+            reader.apply_search_query(query.strip(), whole_word=exact_form)
 
     def open_reader(self) -> ReaderWindow | None:
         if not self._text:

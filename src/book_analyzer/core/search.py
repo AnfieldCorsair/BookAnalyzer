@@ -35,6 +35,7 @@ __all__ = [
     "SearchHit",
     "TextMatch",
     "chapter_spans",
+    "count_in_book",
     "search_folder",
     "search_in_book",
     "search_in_document",
@@ -116,14 +117,15 @@ def _make_snippet(text: str, start: int, end: int, context: int) -> str:
 
 
 def _find_in_text(
-    text: str, pattern: re.Pattern, context: int, cap: int
+    text: str, pattern: re.Pattern, context: int, cap: int, skip: int = 0
 ) -> tuple[list[TextMatch], int]:
-    """Совпадения до ``cap`` штук плюс точное общее число."""
+    """Совпадения окна [skip, skip+cap) плюс точное общее число совпадений."""
     matches: list[TextMatch] = []
     total = 0
     for match in pattern.finditer(text):
+        index = total
         total += 1
-        if len(matches) < cap:
+        if skip <= index < skip + cap:
             matches.append(
                 TextMatch(
                     offset=match.start(),
@@ -132,6 +134,20 @@ def _find_in_text(
                 )
             )
     return matches, total
+
+
+def count_in_book(
+    text: str,
+    query: str,
+    *,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+) -> int:
+    """Точное число совпадений запроса в книге без материализации сниппетов."""
+    pattern = _compile_pattern(
+        query, case_sensitive=case_sensitive, whole_word=whole_word
+    )
+    return sum(1 for _ in pattern.finditer(text))
 
 
 def _line_starts(text: str) -> list[int]:
@@ -205,6 +221,7 @@ def search_in_book(
     context: int = 80,
     limit: int | None = None,
     spans: Sequence[tuple[int, int]] | None = None,
+    offset: int = 0,
 ) -> list[BookSearchHit]:
     """Совпадения в тексте книги с привязкой к главе (для прыжка в читалке).
 
@@ -215,7 +232,7 @@ def search_in_book(
         query, case_sensitive=case_sensitive, whole_word=whole_word
     )
     cap = limit if limit is not None else 1 << 62
-    matches, _ = _find_in_text(text, pattern, context, cap)
+    matches, _ = _find_in_text(text, pattern, context, cap, skip=offset)
     if spans is not None and chapters and len(spans) == len(chapters):
         resolved_spans: list[tuple[int, int]] | None = list(spans)
     else:
