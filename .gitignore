@@ -24,3 +24,6 @@ data/exports/*
 
 logs/*
 !logs/.gitkeep
+
+# Локальный runtime-конфиг приложения (создаётся в рабочей директории)
+/config.json
