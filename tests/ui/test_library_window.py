@@ -149,3 +149,80 @@ def test_library_seeded_from_recent_books_on_start(qtbot, config, tmp_path):
     assert records[1].format == "epub"
     assert records[1].cover.endswith(".jpg")
     assert window.recent_books_list.count() == 2
+
+
+def _make_import_folder(tmp_path: Path) -> Path:
+    folder = tmp_path / "МояПапка"
+    folder.mkdir()
+    (folder / "one.txt").write_text(TXT_ONE, encoding="utf-8")
+    nested = folder / "вложенная"
+    nested.mkdir()
+    (nested / "two.txt").write_text(TXT_TWO, encoding="utf-8")
+    _write_epub(folder / "three.epub")
+    (folder / "readme.md").write_text("не книга", encoding="utf-8")
+    (folder / "broken.epub").write_bytes(b"PK\x03\x04not a real zip")
+    return folder
+
+
+def test_import_folder_adds_books_with_collection(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+
+    summary = main_window.import_books_from_folder(folder)
+
+    assert summary.added == 3
+    assert summary.updated == 0
+    assert len(summary.errors) == 1  # broken.epub — не архив
+    records = main_window.library_books()
+    assert len(records) == 3
+    assert {r.collection for r in records} == {"МояПапка"}
+    assert {r.format for r in records} == {"txt", "epub"}
+    # Открытая книга импортом не меняется: ничего не загружали — читалки нет.
+    assert main_window.filepath is None
+
+
+def test_import_folder_twice_updates_instead_of_duplicating(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+    main_window.import_books_from_folder(folder)
+
+    summary = main_window.import_books_from_folder(folder)
+
+    assert summary.added == 0
+    assert summary.updated == 3
+    assert len(main_window.library_books()) == 3
+
+
+def test_import_empty_folder_is_noop(main_window, tmp_path):
+    empty = tmp_path / "пустая"
+    empty.mkdir()
+
+    summary = main_window.import_books_from_folder(empty)
+
+    assert summary.total == 0 and summary.errors == ()
+    assert main_window.library_books() == []
+
+
+def test_collection_assign_filter_and_clear(main_window, tmp_path):
+    one = tmp_path / "one.txt"
+    one.write_text(TXT_ONE, encoding="utf-8")
+    two = tmp_path / "two.txt"
+    two.write_text(TXT_TWO, encoding="utf-8")
+    assert main_window.load_book(one) is True
+    assert main_window.load_book(two) is True
+
+    assert main_window.assign_collection(one, "Классика") is True
+    # Комбо фильтра подхватило коллекцию; выбор её показывает одну книгу.
+    index = main_window.library_collection_combo.findData("Классика")
+    assert index >= 0
+    main_window.library_collection_combo.setCurrentIndex(index)
+    assert main_window.recent_books_list.count() == 1
+    assert "Мастер" in main_window.recent_books_list.item(0).text()
+
+    # Обычное открытие книги коллекцию не сбрасывает.
+    assert main_window.load_book(one) is True
+    record = main_window._library.find_by_path(one)
+    assert record.collection == "Классика"
+
+    # Сброс — обратно во «все коллекции».
+    assert main_window.assign_collection(one, "") is True
+    main_window.library_collection_combo.setCurrentIndex(0)
+    assert main_window.recent_books_list.count() == 2

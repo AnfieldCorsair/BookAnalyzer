@@ -46,10 +46,13 @@ from .epub import (
     parse_epub,
 )
 from .library import (
+    BOOK_SUFFIXES,
     COVER_MEDIA_EXTENSIONS,
     BookRecord,
+    ImportSummary,
     build_record,
     guess_title,
+    iter_book_files,
     sort_records,
     title_from_filename,
 )
@@ -78,6 +81,7 @@ from .text_io import (
 )
 
 __all__ = [
+    "BOOK_SUFFIXES",
     "COVER_MEDIA_EXTENSIONS",
     "DOUBLE_SPACE_LABEL",
     "HIGHLIGHT_COLORS",
@@ -93,6 +97,7 @@ __all__ = [
     "DialogueBalance",
     "EpubBook",
     "EpubError",
+    "ImportSummary",
     "LoadedBook",
     "MentionRow",
     "MentionTable",
@@ -120,6 +125,7 @@ __all__ = [
     "format_reading_time",
     "guess_title",
     "is_epub_bytes",
+    "iter_book_files",
     "longest_sentences",
     "parse_epub",
     "parse_names",

@@ -19,13 +19,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 __all__ = [
+    "BOOK_SUFFIXES",
     "BookRecord",
+    "ImportSummary",
     "build_record",
     "guess_title",
+    "iter_book_files",
     "sort_records",
     "title_from_filename",
     "utc_now_iso",
 ]
+
+# Файлы книг, которые умеет импорт папкой и библиотека в целом.
+BOOK_SUFFIXES = {".txt", ".epub"}
 
 _CHAPTER_MARKER_RE = re.compile(
     r"^\s*(глава|часть|книга|раздел|chapter|part)\s+[\w.\-]{1,16}\s*$",
@@ -65,6 +71,7 @@ class BookRecord:
     words: int = 0
     size_bytes: int = 0
     cover: str = ""  # имя файла обложки в папке covers/, пусто — нет обложки
+    collection: str = ""  # пользовательская коллекция (полка), пусто — без неё
     added_at: str = ""
     last_opened_at: str = ""
 
@@ -79,6 +86,7 @@ class BookRecord:
             "words": self.words,
             "size_bytes": self.size_bytes,
             "cover": self.cover,
+            "collection": self.collection,
             "added_at": self.added_at,
             "last_opened_at": self.last_opened_at,
         }
@@ -116,6 +124,8 @@ class BookRecord:
             words=int_field("words"),
             size_bytes=int_field("size_bytes"),
             cover=text_field("cover"),
+            # Поле появилось после v1 стора: старые записи без него — без коллекции.
+            collection=text_field("collection"),
             added_at=text_field("added_at"),
             last_opened_at=text_field("last_opened_at"),
         )
@@ -168,6 +178,7 @@ def build_record(
     words: int = 0,
     size_bytes: int = 0,
     cover: str = "",
+    collection: str = "",
     text: str | None = None,
     now: str | None = None,
 ) -> BookRecord:
@@ -188,8 +199,41 @@ def build_record(
         words=max(0, words),
         size_bytes=max(0, size_bytes),
         cover=cover,
+        collection=collection.strip(),
         added_at=moment,
         last_opened_at=moment,
+    )
+
+
+@dataclass(frozen=True)
+class ImportSummary:
+    """Итог импорта папки: добавлено / обновлено / ошибки по файлам."""
+
+    added: int = 0
+    updated: int = 0
+    errors: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def total(self) -> int:
+        return self.added + self.updated
+
+
+def iter_book_files(root: str | Path) -> list[Path]:
+    """Все книги (.txt/.epub) под папкой рекурсивно, по возрастанию пути.
+
+    Не книги (картинки, .fb2, служебные файлы) не трогаем; отсутствующая
+    папка даёт пустой список, а не исключение.
+    """
+    folder = Path(root)
+    if not folder.is_dir():
+        return []
+    return sorted(
+        (
+            path
+            for path in folder.rglob("*")
+            if path.is_file() and path.suffix.casefold() in BOOK_SUFFIXES
+        ),
+        key=lambda path: str(path).casefold(),
     )
 
 

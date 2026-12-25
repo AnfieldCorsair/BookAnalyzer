@@ -10,6 +10,7 @@ from book_analyzer.core import (
     build_record,
     extract_cover,
     guess_title,
+    iter_book_files,
     read_book_full_detailed,
     sort_records,
     title_from_filename,
@@ -175,3 +176,42 @@ def test_read_book_full_detailed_epub_and_txt(tmp_path):
     assert loaded_txt.chapters is None
     assert loaded_txt.title == "" and loaded_txt.cover is None
     assert loaded_txt.book_id != loaded.book_id
+
+
+# --- коллекции и импорт папкой -------------------------------------------------
+
+
+def test_record_collection_roundtrip_and_legacy_default():
+    record = build_record(
+        book_id="id", path="/books/a.txt", title="Книга", collection="Фантастика"
+    )
+    assert BookRecord.from_dict(record.to_dict()) == record
+    legacy = record.to_dict()
+    del legacy["collection"]  # записи формата до коллекций
+    assert BookRecord.from_dict(legacy).collection == ""
+
+
+def test_iter_book_files_recursive_sorted(tmp_path):
+    (tmp_path / "b.epub").write_bytes(b"x")
+    (tmp_path / "A.TXT").write_text("текст", encoding="utf-8")
+    (tmp_path / "notes.md").write_text("не книга", encoding="utf-8")
+    sub = tmp_path / "вложенная"
+    sub.mkdir()
+    (sub / "c.txt").write_text("текст", encoding="utf-8")
+    found = iter_book_files(tmp_path)
+    assert [p.name for p in found] == ["A.TXT", "b.epub", "c.txt"]
+    assert iter_book_files(tmp_path / "нет-такой") == []
+
+
+def test_store_collection_set_preserve_and_clear(tmp_path):
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    store.upsert(_record(collection="Фантастика"))
+    assert store.collections() == ["Фантастика"]
+    # Обычное открытие (запись без коллекции) метку не сбрасывает.
+    reopened = store.upsert(_record())
+    assert reopened.collection == "Фантастика"
+    # Явная очистка работает.
+    cleared = store.set_collection("id1", "  ")
+    assert cleared.collection == ""
+    assert store.collections() == []
+    assert store.set_collection("нет-такого", "X") is None

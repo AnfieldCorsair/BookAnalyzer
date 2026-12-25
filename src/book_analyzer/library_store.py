@@ -273,9 +273,20 @@ class LibraryStore:
                 cover_name = written
             else:
                 cover_name = previous.cover if previous is not None else ""
+        # Коллекция — пользовательская метка: обычное открытие книги (record
+        # без коллекции) её не сбрасывает, снять можно только явно
+        # через set_collection. Та же защита, что и у обложки выше.
+        collection_name = record.collection
+        if (
+            not collection_name
+            and previous is not None
+            and previous.book_id == record.book_id
+        ):
+            collection_name = previous.collection
         merged = replace(
             record,
             cover=cover_name,
+            collection=collection_name,
             added_at=previous.added_at if previous is not None and previous.added_at else record.added_at or moment,
             last_opened_at=moment,
         )
@@ -294,6 +305,23 @@ class LibraryStore:
             self._delete_cover_file(record.cover)
         self.save()
         return True
+
+    def set_collection(self, book_id: str, collection: str) -> BookRecord | None:
+        """Назначить/снять коллекцию книги (пустая строка — без коллекции)."""
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        updated = replace(record, collection=collection.strip())
+        self._books[book_id] = updated
+        self.save()
+        return updated
+
+    def collections(self) -> list[str]:
+        """Непустые названия коллекций библиотеки по алфавиту."""
+        return sorted(
+            {r.collection for r in self._books.values() if r.collection},
+            key=str.casefold,
+        )
 
     def touch(self, book_id: str, *, save: bool = True) -> BookRecord | None:
         """Отметить книгу только что открытой (без изменения метаданных)."""
