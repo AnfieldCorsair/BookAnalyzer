@@ -37,7 +37,22 @@ from .chapters import (
     find_occurrences,
     split_chapters,
 )
-from .epub import EpubBook, EpubError, epub_to_text, is_epub_bytes, parse_epub
+from .epub import (
+    EpubBook,
+    EpubError,
+    epub_to_text,
+    extract_cover,
+    is_epub_bytes,
+    parse_epub,
+)
+from .library import (
+    COVER_MEDIA_EXTENSIONS,
+    BookRecord,
+    build_record,
+    guess_title,
+    sort_records,
+    title_from_filename,
+)
 from .models import (
     BookStats,
     Chapter,
@@ -52,15 +67,18 @@ from .models import (
 )
 from .stats import basic_stats, format_int, format_reading_time
 from .text_io import (
+    LoadedBook,
     book_id_for_bytes,
     book_id_for_path,
     decode_book_bytes,
     read_book,
     read_book_bytes,
     read_book_full,
+    read_book_full_detailed,
 )
 
 __all__ = [
+    "COVER_MEDIA_EXTENSIONS",
     "DOUBLE_SPACE_LABEL",
     "HIGHLIGHT_COLORS",
     "HIGHLIGHT_COLOR_LABELS",
@@ -69,11 +87,13 @@ __all__ = [
     "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
     "Annotation",
+    "BookRecord",
     "BookStats",
     "Chapter",
     "DialogueBalance",
     "EpubBook",
     "EpubError",
+    "LoadedBook",
     "MentionRow",
     "MentionTable",
     "ProofreadIssue",
@@ -83,6 +103,7 @@ __all__ = [
     "basic_stats",
     "book_id_for_bytes",
     "book_id_for_path",
+    "build_record",
     "chapters_containing",
     "clamp_chapter_index",
     "count_mentions",
@@ -91,11 +112,13 @@ __all__ = [
     "dialogue_balance",
     "epub_to_text",
     "export_markdown",
+    "extract_cover",
     "find_duplicate",
     "find_occurrences",
     "find_repetitions",
     "format_int",
     "format_reading_time",
+    "guess_title",
     "is_epub_bytes",
     "longest_sentences",
     "parse_epub",
@@ -104,10 +127,13 @@ __all__ = [
     "read_book",
     "read_book_bytes",
     "read_book_full",
+    "read_book_full_detailed",
     "resolve_anchor",
     "sentence_preview",
     "sort_annotations",
+    "sort_records",
     "split_chapters",
+    "title_from_filename",
     "top_words",
     "water_level",
     "water_percentage",

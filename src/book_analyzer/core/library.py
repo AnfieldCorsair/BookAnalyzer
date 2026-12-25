@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+"""Библиотека книг: запись каталога и чистая логика поверх неё (без Qt/ФС).
+
+Запись идентифицируется ``book_id`` — хэшем содержимого файла (см.
+``text_io.book_id_for_bytes``): переименование или перенос книги не
+создаёт дубль, а меняет её путь. Обложки хранятся отдельными файлами
+рядом с ``library.json`` (имя файла — поле ``cover``); их записью и
+чтением JSON занимается ``library_store`` на платформенном слое,
+здесь — только домен и сериализация (тот же JSON-формат будет
+спецификацией для будущего Android-порта).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+__all__ = [
+    "BookRecord",
+    "build_record",
+    "guess_title",
+    "sort_records",
+    "title_from_filename",
+    "utc_now_iso",
+]
+
+_CHAPTER_MARKER_RE = re.compile(
+    r"^\s*(глава|часть|книга|раздел|chapter|part)\s+[\w.\-]{1,16}\s*$",
+    re.IGNORECASE,
+)
+
+# Media-types обложек, которые умеет показать QPixmap (без QtSvg).
+COVER_MEDIA_EXTENSIONS = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+}
+
+SORT_ORDERS = ("recent", "title", "author")
+
+
+def utc_now_iso(when: datetime | None = None) -> str:
+    """ISO-таймстамп UTC «сейчас» (или переданного момента)."""
+    moment = when or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class BookRecord:
+    """Одна книга в библиотеке (метаданные, без текста)."""
+
+    book_id: str
+    path: str
+    title: str
+    author: str = ""
+    format: str = "txt"  # "txt" | "epub"
+    chapters: int = 0
+    words: int = 0
+    size_bytes: int = 0
+    cover: str = ""  # имя файла обложки в папке covers/, пусто — нет обложки
+    added_at: str = ""
+    last_opened_at: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "book_id": self.book_id,
+            "path": self.path,
+            "title": self.title,
+            "author": self.author,
+            "format": self.format,
+            "chapters": self.chapters,
+            "words": self.words,
+            "size_bytes": self.size_bytes,
+            "cover": self.cover,
+            "added_at": self.added_at,
+            "last_opened_at": self.last_opened_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> BookRecord:
+        """Строгий разбор записи стора; TypeError/ValueError — запись битая, стор пропустит."""
+        if not isinstance(data, dict):
+            raise TypeError("запись библиотеки не является объектом")
+
+        def text_field(name: str, default: str = "") -> str:
+            value = data.get(name, default)
+            if not isinstance(value, str):
+                raise TypeError(f"поле {name} не является строкой")
+            return value
+
+        def int_field(name: str) -> int:
+            value = data.get(name, 0)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"поле {name} не является целым числом")
+            return value
+
+        book_id = text_field("book_id")
+        path = text_field("path")
+        if not book_id or not path:
+            raise ValueError("у записи библиотеки нет book_id или пути")
+        fmt = text_field("format", "txt")
+        return cls(
+            book_id=book_id,
+            path=path,
+            title=text_field("title"),
+            author=text_field("author"),
+            format=fmt if fmt in ("txt", "epub") else "txt",
+            chapters=int_field("chapters"),
+            words=int_field("words"),
+            size_bytes=int_field("size_bytes"),
+            cover=text_field("cover"),
+            added_at=text_field("added_at"),
+            last_opened_at=text_field("last_opened_at"),
+        )
+
+    def touched(self, when: str) -> BookRecord:
+        """Копия с обновлённым ``last_opened_at`` (и добавленным ``added_at``)."""
+        return replace(
+            self,
+            added_at=self.added_at or when,
+            last_opened_at=when,
+        )
+
+
+def title_from_filename(path: str | Path) -> str:
+    """Человекочитаемый заголовок из имени файла: ``my-book_v2.txt`` → «my book v2»."""
+    stem = Path(path).stem.strip()
+    stem = re.sub(r"[_-]+", " ", stem)
+    stem = " ".join(stem.split())
+    return stem or "Без названия"
+
+
+def guess_title(text: str, fallback: str) -> str:
+    """Угадать заголовок .txt по первым строкам; иначе ``fallback``.
+
+    Кандидат — первая непустая строка длиной 2–120 знаков без финальной
+    пунктуации предложения (точка/запятая/восклицание в конце — это
+    абзац прозы, а не титул). Строки-маркеры глав («Глава 1») пропускаются:
+    у книги без титульной страницы имя файла информативнее.
+    """
+    for line in text.splitlines()[:8]:
+        candidate = " ".join(line.split())
+        if not candidate:
+            continue
+        if _CHAPTER_MARKER_RE.match(candidate):
+            continue
+        if 2 <= len(candidate) <= 120 and candidate[-1] not in ".,!?;:…":
+            return candidate
+        break  # первая содержательная строка — проза, дальше титула нет
+    return fallback
+
+
+def build_record(
+    *,
+    book_id: str,
+    path: str | Path,
+    title: str = "",
+    author: str = "",
+    format: str = "txt",
+    chapters: int = 0,
+    words: int = 0,
+    size_bytes: int = 0,
+    cover: str = "",
+    text: str | None = None,
+    now: str | None = None,
+) -> BookRecord:
+    """Собрать запись библиотеки; пустой title угадывается по имени файла/тексту."""
+    resolved_title = title.strip()
+    if not resolved_title:
+        resolved_title = guess_title(text, "") if text else ""
+    if not resolved_title:
+        resolved_title = title_from_filename(path)
+    moment = now or utc_now_iso()
+    return BookRecord(
+        book_id=book_id,
+        path=str(path),
+        title=resolved_title,
+        author=author.strip(),
+        format="epub" if format == "epub" else "txt",
+        chapters=max(0, chapters),
+        words=max(0, words),
+        size_bytes=max(0, size_bytes),
+        cover=cover,
+        added_at=moment,
+        last_opened_at=moment,
+    )
+
+
+def sort_records(records: list[BookRecord], order: str = "recent") -> list[BookRecord]:
+    """Порядок карточек библиотеки: недавние / по названию / по автору."""
+    if order == "title":
+        key = lambda r: (r.title.casefold(), r.author.casefold())
+    elif order == "author":
+        # Без автора — в конец: флаг 1 у пустого автора, 0 у указанного.
+        key = lambda r: (
+            (1, "") if not r.author else (0, r.author.casefold()),
+            r.title.casefold(),
+        )
+    else:
+        key = lambda r: (r.last_opened_at, r.added_at)
+        return sorted(records, key=key, reverse=True)
+    return sorted(records, key=key)

@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.1
+# Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+"""Стор библиотеки книг: версионированный JSON + файлы обложек.
+
+Формат файла — ``{"version": 1, "books": [BookRecord-as-dict, ...]}``,
+лежит рядом с ``config.json`` (путь задаёт ``ConfigManager.library_path``).
+Поведение повторяет ``AnnotationStore``: битый файл или отдельные битые
+записи не роняют приложение, перед перезаписью неполностью загруженного
+файла рядом остаётся ``library.json.bak``, ошибки записи возвращаются
+``save() -> bool`` + ``last_save_error``. Обложки — отдельные файлы в
+папке ``covers/`` рядом со стором; в записи хранится только имя файла.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, ClassVar
+
+from book_analyzer.annotations_store import normalize_book_path
+from book_analyzer.core.epub import MAX_COVER_SIZE
+from book_analyzer.core.library import (
+    COVER_MEDIA_EXTENSIONS,
+    BookRecord,
+    sort_records,
+    utc_now_iso,
+)
+
+logger = logging.getLogger(__name__)
+
+STORE_VERSION = 1
+
+
+class LibraryStore:
+    """JSON-стор библиотеки; путь файла и папку обложек задаёт вызывающий."""
+
+    def __init__(self, path: str | Path, covers_dir: str | Path | None = None) -> None:
+        self.path = Path(path)
+        self.covers_dir = (
+            Path(covers_dir) if covers_dir is not None else self.path.parent / "covers"
+        )
+        self._books: dict[str, BookRecord] = {}
+        self.last_save_error: str | None = None
+        self._needs_backup = False
+        self.load()
+
+    # --- загрузка -----------------------------------------------------------
+
+    def load(self) -> None:
+        self._books = {}
+        self._needs_backup = False
+        if not self.path.exists():
+            return
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:  # noqa: BLE001 -- как ConfigManager: не роняем приложение
+            logger.warning("Файл библиотеки %s бит — начинаем с пустого списка", self.path)
+            self._needs_backup = True
+            return
+        entries = self._payload_books(data)
+        if entries is None:
+            return
+        skipped = 0
+        for entry in entries:
+            if not isinstance(entry, dict):
+                skipped += 1
+                continue
+            try:
+                record = BookRecord.from_dict(entry)
+            except (TypeError, ValueError) as exc:
+                skipped += 1
+                logger.warning("Пропускаю битую запись библиотеки в %s: %s", self.path, exc)
+                continue
+            self._books[record.book_id] = replace(
+                record, path=normalize_book_path(record.path) or record.path
+            )
+        if skipped:
+            logger.warning(
+                "Пропущено битых записей библиотеки в %s: %d", self.path, skipped
+            )
+            self._needs_backup = True
+
+    def _payload_books(self, data: Any) -> list[Any] | None:
+        """Список записей или ``None``, если файл целиком неприемлем."""
+        if not isinstance(data, dict):
+            logger.warning("Файл библиотеки %s не словарь — игнорируем", self.path)
+            self._needs_backup = True
+            return None
+        migrated = self._migrate(data)
+        if migrated is None:
+            self._needs_backup = True
+            return None
+        raw = migrated.get("books")
+        if not isinstance(raw, list):
+            logger.warning("Файл библиотеки %s без списка books — игнорируем", self.path)
+            self._needs_backup = True
+            return None
+        return raw
+
+    # Цепочка миграций формата: ключ — версия, с которой мигрируем.
+    # Появятся шаги вида ``1: _migrate_v1_to_v2`` вместе с версией 2;
+    # пока шагов нет, потому что версий старше текущей тоже нет.
+    _MIGRATION_STEPS: ClassVar[dict[int, Callable[[dict[str, Any]], dict[str, Any]]]] = {}
+
+    def _migrate(self, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Проверка версии и миграции формата цепочкой шагов (как у заметок).
+
+        Версия выше текущей молча как текущая не читается: возвращаем
+        ``None``, оригинал при этом уйдёт в ``.bak`` перед перезаписью.
+        """
+        version = data.get("version")
+        if isinstance(version, bool) or not isinstance(version, int):
+            logger.warning(
+                "Неподдерживаемая версия файла библиотеки %r в %s — не загружаю",
+                version,
+                self.path,
+            )
+            return None
+        if version > STORE_VERSION:
+            logger.warning(
+                "Файл библиотеки версии %d новее поддерживаемой %d в %s — не загружаю",
+                version,
+                STORE_VERSION,
+                self.path,
+            )
+            return None
+        current = data
+        while version < STORE_VERSION:
+            step = self._MIGRATION_STEPS.get(version)
+            if step is None:
+                logger.warning(
+                    "Нет миграции формата библиотеки с версии %d в %s — не загружаю",
+                    version,
+                    self.path,
+                )
+                return None
+            current = step(current)
+            version += 1
+        return current
+
+    def _backup_before_overwrite(self) -> None:
+        """Один раз перед перезаписью неполностью загруженного файла — ``.bak`` рядом."""
+        if not self._needs_backup or not self.path.exists():
+            return
+        backup = self.path.with_name(self.path.name + ".bak")
+        try:
+            shutil.copyfile(self.path, backup)
+        except OSError as exc:
+            logger.warning("Не удалось сделать бэкап %s: %s", self.path, exc)
+            return  # флаг не сбрасываем: попробуем при следующем save
+        logger.info("Бэкап исходного файла библиотеки: %s", backup)
+        self._needs_backup = False
+
+    # --- запись -------------------------------------------------------------
+
+    def save(self) -> bool:
+        """Записать стор; ``False`` + ``last_save_error`` при неудаче."""
+        self.last_save_error = None
+        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._backup_before_overwrite()
+            payload = {
+                "version": STORE_VERSION,
+                "books": [record.to_dict() for record in self._books.values()],
+            }
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+            tmp_path.replace(self.path)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- приложение не роняем, но сообщаем
+            self.last_save_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Не удалось сохранить библиотеку в %s: %s", self.path, exc)
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            return False
+
+    # --- обложки ------------------------------------------------------------
+
+    def cover_path(self, record: BookRecord) -> Path | None:
+        """Полный путь к файлу обложки записи, если он есть на диске."""
+        if not record.cover:
+            return None
+        candidate = self.covers_dir / Path(record.cover).name
+        return candidate if candidate.is_file() else None
+
+    def _write_cover(self, book_id: str, cover_data: tuple[bytes, str]) -> str:
+        """Записать обложку в covers/; вернуть имя файла или "" при отказе."""
+        data, media_type = cover_data
+        extension = COVER_MEDIA_EXTENSIONS.get(media_type.lower())
+        if extension is None or not data or len(data) > MAX_COVER_SIZE:
+            return ""
+        filename = f"{book_id}{extension}"
+        try:
+            self.covers_dir.mkdir(parents=True, exist_ok=True)
+            (self.covers_dir / filename).write_bytes(data)
+        except OSError as exc:
+            logger.warning("Не удалось записать обложку %s: %s", filename, exc)
+            return ""
+        return filename
+
+    def _delete_cover_file(self, filename: str) -> None:
+        if not filename:
+            return
+        with suppress(OSError):
+            (self.covers_dir / Path(filename).name).unlink(missing_ok=True)
+
+    # --- доступ -------------------------------------------------------------
+
+    def list_books(self, order: str = "recent") -> list[BookRecord]:
+        """Все записи в порядке сортировки (недавние — свежие первыми)."""
+        return sort_records(list(self._books.values()), order)
+
+    def get(self, book_id: str) -> BookRecord | None:
+        return self._books.get(book_id)
+
+    def find_by_path(self, path: str | Path | None) -> BookRecord | None:
+        """Запись по нормализованному пути файла (для сидирования из недавних)."""
+        normalized = normalize_book_path(path)
+        if not normalized:
+            return None
+        for record in self._books.values():
+            if normalize_book_path(record.path) == normalized:
+                return record
+        return None
+
+    def upsert(
+        self,
+        record: BookRecord,
+        cover_data: tuple[bytes, str] | None = None,
+        *,
+        save: bool = True,
+        now: str | None = None,
+    ) -> BookRecord:
+        """Вставить/обновить книгу по ``book_id`` и вернуть сохранённую запись.
+
+        Дубли по пути (файл изменился — новый хэш по тому же пути) заменяются,
+        а не плодят две карточки. Обложка: новые байты перезаписывают файл;
+        без байтов прежняя обложка сохраняется.
+        """
+        if not record.book_id:
+            return record
+        # Явный момент вызывающего (сидирование недавних сохраняет их
+        # порядок штампами) важнее «сейчас»; иначе — штамп самой записи.
+        moment = now or record.last_opened_at or utc_now_iso()
+        previous = self._books.get(record.book_id)
+        if previous is None:
+            by_path = self.find_by_path(record.path)
+            previous = by_path
+            if by_path is not None:
+                self._books.pop(by_path.book_id, None)
+        cover_name = record.cover
+        if (
+            cover_data is None
+            and not cover_name
+            and previous is not None
+            and previous.book_id == record.book_id
+        ):
+            # Повторное открытие той же книги без байтов обложки не должно
+            # стирать уже сохранённую обложку.
+            cover_name = previous.cover
+        if cover_data is not None:
+            written = self._write_cover(record.book_id, cover_data)
+            if written:
+                if previous is not None and previous.cover and previous.cover != written:
+                    self._delete_cover_file(previous.cover)
+                cover_name = written
+            else:
+                cover_name = previous.cover if previous is not None else ""
+        merged = replace(
+            record,
+            cover=cover_name,
+            added_at=previous.added_at if previous is not None and previous.added_at else record.added_at or moment,
+            last_opened_at=moment,
+        )
+        merged = replace(merged, path=normalize_book_path(merged.path) or merged.path)
+        self._books[merged.book_id] = merged
+        if save:
+            self.save()
+        return merged
+
+    def remove(self, book_id: str) -> bool:
+        """Убрать книгу из библиотеки (файл книги на диске не трогаем)."""
+        record = self._books.pop(book_id, None)
+        if record is None:
+            return False
+        if record.cover:
+            self._delete_cover_file(record.cover)
+        self.save()
+        return True
+
+    def touch(self, book_id: str, *, save: bool = True) -> BookRecord | None:
+        """Отметить книгу только что открытой (без изменения метаданных)."""
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        updated = record.touched(utc_now_iso())
+        self._books[book_id] = updated
+        if save:
+            self.save()
+        return updated
