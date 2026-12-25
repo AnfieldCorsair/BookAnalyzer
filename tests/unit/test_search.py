@@ -1,0 +1,267 @@
+"""Волна C1: извлечение текста форматов и движок поиска (txt/epub/fb2/md/html/docx/odt/rtf)."""
+
+import zipfile
+from io import BytesIO
+from xml.sax.saxutils import escape
+
+import pytest
+from epub_sample import make_epub_bytes, xhtml
+from fb2_sample import make_fb2_bytes, make_fb2_zip_bytes
+
+from book_analyzer.core import (
+    Chapter,
+    ExtractError,
+    classify_text_name,
+    extract_document,
+    is_supported_text_name,
+    search_folder,
+    search_in_book,
+    search_in_text,
+)
+
+RTF_SAMPLE = (
+    r"{\rtf1\ansi\ansicpg1251\deff0{\fonttbl{\f0 Arial;}}{\*\generator Test;}\f0 "
+    r"\'cf\'f0\'e8\'e2\'e5\'f2 \'f1\'e8\'e3\'ed\'e0\'eb\par "
+    r"\u1057?ig\tab end\par}"
+)
+
+
+def _zip_bytes(members: dict[str, str]) -> bytes:
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _docx_bytes(paragraphs: list[str]) -> bytes:
+    body = "".join(
+        f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs
+    )
+    xml = (
+        '<?xml version="1.0"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{body}</w:body></w:document>"
+    )
+    return _zip_bytes({"word/document.xml": xml})
+
+
+def _odt_bytes(paragraphs: list[str]) -> bytes:
+    body = "".join(f"<text:p>{escape(p)}</text:p>" for p in paragraphs)
+    xml = (
+        '<?xml version="1.0"?>'
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+        f"<office:body><office:text>{body}</office:text></office:body>"
+        "</office:document-content>"
+    )
+    return _zip_bytes({"content.xml": xml})
+
+
+def _epub_with_signal() -> bytes:
+    return make_epub_bytes(
+        {
+            "ch1.xhtml": xhtml("<h1>Глава первая</h1><p>сигнал в epub</p>"),
+            "ch2.xhtml": xhtml("<h1>Глава вторая</h1><p>сигнал ещё раз</p>"),
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Извлечение текста
+# ---------------------------------------------------------------------------
+
+
+def test_extract_txt_legacy_encoding_and_md():
+    prose = "Глава 1\nСигнал звучал громко и ясно.\nОн сказал, что сигнал слышно всем.\n"
+    doc = extract_document(prose.encode("cp1251"), "book.txt")
+    assert doc.format == "txt"
+    assert "Сигнал звучал" in doc.text
+    md = extract_document("# Заголовок\nтекст сигнал\n".encode(), "notes.md")
+    assert md.format == "md"
+    assert md.text.startswith("# Заголовок")
+
+
+def test_extract_epub_and_fb2_have_chapters():
+    epub = extract_document(_epub_with_signal(), "book.epub")
+    assert epub.format == "epub"
+    assert epub.chapters is not None and len(epub.chapters) == 2
+    assert epub.chapters[0].title == "Глава первая"
+    fb2 = extract_document(make_fb2_bytes(), "book.fb2")
+    assert fb2.format == "fb2" and fb2.title == "Тестовая книга ФБ2"
+    zipped = extract_document(make_fb2_zip_bytes(), "book.fb2.zip")
+    assert zipped.format == "fb2" and len(zipped.chapters or ()) == 2
+
+
+def test_extract_html_docx_odt_rtf():
+    html = (
+        "<html><head><title>Секрет</title></head><body>"
+        "<h1>Глава</h1><p>Сигнал &amp; шум</p>"
+        "<script>сигнал в скрипте</script></body></html>"
+    )
+    doc = extract_document(html.encode(), "page.html")
+    assert doc.format == "html"
+    assert doc.text.splitlines() == ["Глава", "Сигнал & шум"]
+
+    docx = extract_document(
+        _docx_bytes(["Первый абзац сигнал", "Второй абзац"]), "doc.docx"
+    )
+    assert docx.format == "docx"
+    assert docx.text == "Первый абзац сигнал\nВторой абзац"
+
+    odt = extract_document(_odt_bytes(["Заголовок отчёта", "сигнал в odt"]), "doc.odt")
+    assert odt.format == "odt"
+    assert odt.text == "Заголовок отчёта\nсигнал в odt"
+
+    rtf = extract_document(RTF_SAMPLE.encode("ascii"), "doc.rtf")
+    assert rtf.format == "rtf"
+    assert rtf.text == "Привет сигнал\nСig\tend"
+
+
+def test_extract_html_encodings():
+    # Короткий UTF-8 HTML прозовый детектор мог увести в CP1251 — разметка идёт строгим UTF-8.
+    short = "<html><body><p>сигнал в html</p></body></html>"
+    assert extract_document(short.encode(), "s.html").text == "сигнал в html"
+    # А CP1251-HTML (старые сайты) строгий UTF-8 не берёт — работает fallback-детектор.
+    legacy = (
+        "<html><body><p>Он сказал, что сигнал был слышен всем, "
+        "и это было сказано заранее, когда все были дома.</p></body></html>"
+    )
+    doc = extract_document(legacy.encode("cp1251"), "legacy.html")
+    assert "сигнал был слышен" in doc.text
+
+
+def test_extract_by_content_despite_wrong_name():
+    # ZIP-форматы различаются по членам архива, а не по расширению.
+    assert extract_document(_docx_bytes(["текст"]), "wrong.txt").format == "docx"
+    assert extract_document(_odt_bytes(["текст"]), "wrong.txt").format == "odt"
+    html = "<html><body><p>сигнал</p></body></html>".encode()
+    assert extract_document(html, "noext").format == "html"
+
+
+def test_extract_rejects_binary_and_broken():
+    with pytest.raises(ExtractError):
+        extract_document("сигнал".encode() + b"\x00bin", "junk.txt")
+    with pytest.raises(ExtractError):
+        extract_document(b"PK\x03\x04not a zip", "broken.docx")
+    with pytest.raises(ExtractError):
+        extract_document(b"plain text", "broken.epub")
+
+
+def test_classify_names():
+    assert classify_text_name("BOOK.FB2.ZIP") == "fb2"
+    assert classify_text_name("a.DOCX") == "docx"
+    assert classify_text_name("a.markdown") == "md"
+    assert classify_text_name("a.exe") is None
+    assert is_supported_text_name("x.odt")
+    assert not is_supported_text_name("x.jpg")
+
+
+# ---------------------------------------------------------------------------
+# Поиск в тексте и книге
+# ---------------------------------------------------------------------------
+
+
+def test_search_in_text_modes():
+    text = "Сигнал и сигнала, ещё сигнал"
+    assert len(search_in_text(text, "сигнал")) == 3  # подстрока, без учёта регистра
+    assert len(search_in_text(text, "сигнал", whole_word=True)) == 2
+    assert [m.matched for m in search_in_text(text, "сигнал", case_sensitive=True)] == [
+        "сигнал",
+        "сигнал",
+    ]
+    assert len(search_in_text(text, "сигнал", limit=2)) == 2
+    with pytest.raises(ValueError):
+        search_in_text(text, "   ")
+
+
+def test_search_in_book_maps_chapters_and_lines():
+    chapters = [
+        Chapter("Глава 1", "Один сигнал здесь."),
+        Chapter("Глава 2", "И снова СИГНАЛ в конце."),
+    ]
+    text = "\n\n".join(f"{c.title}\n\n{c.content}" for c in chapters)
+    hits = search_in_book(text, chapters, "сигнал")
+    assert [(h.chapter_index, h.chapter_title, h.line_no) for h in hits] == [
+        (0, "Глава 1", 3),
+        (1, "Глава 2", 7),
+    ]
+    assert "сигнал" in hits[0].snippet.casefold()
+
+
+# ---------------------------------------------------------------------------
+# Поиск по папке
+# ---------------------------------------------------------------------------
+
+
+def _mixed_folder(tmp_path):
+    (tmp_path / "a.txt").write_bytes(
+        "Глава 1\nСигнал звучал громко.\nГлава 2\nТишина и снова сигнал.\n".encode(
+            "cp1251"
+        )
+    )
+    (tmp_path / "b.md").write_text("# Заметка\nЗдесь сигнал один.\n", encoding="utf-8")
+    (tmp_path / "c.html").write_text(
+        "<html><body><p>сигнал в html</p><script>сигнал в скрипте</script></body></html>",
+        encoding="utf-8",
+    )
+    (tmp_path / "d.docx").write_bytes(_docx_bytes(["сигнал в docx"]))
+    (tmp_path / "e.odt").write_bytes(_odt_bytes(["сигнал в odt"]))
+    (tmp_path / "f.rtf").write_bytes(RTF_SAMPLE.encode("ascii"))
+    (tmp_path / "book.epub").write_bytes(_epub_with_signal())
+    (tmp_path / "book.fb2").write_bytes(make_fb2_bytes())
+    (tmp_path / "junk.txt").write_bytes("сигнал".encode() + b"\x00bin")
+    (tmp_path / "broken.docx").write_bytes(b"PK\x03\x04not a zip")
+    (tmp_path / "ignored.bin").write_text("сигнал", encoding="utf-8")
+    nested = tmp_path / "sub"
+    nested.mkdir()
+    (nested / "inner.txt").write_text("глубокий сигнал\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_search_folder_mixed_formats(tmp_path):
+    folder = _mixed_folder(tmp_path)
+    result = search_folder(folder, "сигнал")
+    by_name = {
+        path.rsplit("/", 1)[-1] if "/" in path else path.rsplit("\\", 1)[-1]: count
+        for path, count in result.file_counts.items()
+    }
+    assert by_name == {
+        "a.txt": 2,
+        "b.md": 1,
+        "c.html": 1,
+        "d.docx": 1,
+        "e.odt": 1,
+        "f.rtf": 1,
+        "book.epub": 2,
+        "book.fb2": 2,
+        "inner.txt": 1,
+    }
+    assert result.total_matches == 12
+    assert len(result.hits) == 12 and not result.truncated
+    assert result.files_searched == 9
+    error_names = {p.rsplit("/", 1)[-1] for p, _ in result.errors}
+    assert error_names == {"junk.txt", "broken.docx"}
+
+    fb2_hit = next(h for h in result.hits if h.file_path.endswith("book.fb2"))
+    assert fb2_hit.chapter_title == "Глава 1" and fb2_hit.chapter_index == 0
+    md_hit = next(h for h in result.hits if h.file_path.endswith("b.md"))
+    assert md_hit.line_no == 2 and md_hit.chapter_index is None
+    txt_hit = next(h for h in result.hits if h.file_path.endswith("a.txt"))
+    assert txt_hit.chapter_title == "Глава 1"
+    assert all("сигнал" in h.snippet.casefold() for h in result.hits)
+
+
+def test_search_folder_recursive_truncation_and_size(tmp_path):
+    folder = _mixed_folder(tmp_path)
+    flat = search_folder(folder, "сигнал", recursive=False)
+    assert flat.total_matches == 11 and flat.files_searched == 8
+
+    capped = search_folder(folder, "сигнал", max_hits=3)
+    assert len(capped.hits) == 3 and capped.truncated
+    assert capped.total_matches == 12
+    assert sum(capped.file_counts.values()) == 12  # счётчики точны и при обрезке
+
+    oversized = search_folder(folder, "сигнал", max_file_size=10)
+    assert oversized.files_searched == 0 and oversized.hits == ()
+    assert any("слишком большой" in msg for _, msg in oversized.errors)
