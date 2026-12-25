@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .epub import EpubError, epub_to_text, extract_cover, is_epub_bytes, parse_epub
+from .fb2 import Fb2Error, fb2_to_text, is_fb2_bytes, parse_fb2
 from .models import Chapter
 
 __all__ = [
     "EpubError",
+    "Fb2Error",
     "LoadedBook",
     "book_id_for_bytes",
     "book_id_for_path",
@@ -29,9 +31,10 @@ __all__ = [
 class LoadedBook:
     """Результат одного чтения книги с диска — всё, что нужно библиотеке.
 
-    ``format`` — ``"epub"`` или ``"txt"``; ``title``/``author`` только у
-    EPUB (из OPF), у .txt библиотека угадывает заголовок по тексту.
-    ``cover`` — (байты, media-type) обложки EPUB либо None.
+    ``format`` — ``"epub"``, ``"fb2"`` или ``"txt"``; ``title``/``author``
+    только у EPUB (OPF) и FB2 (title-info), у .txt библиотека
+    угадывает заголовок по тексту. ``cover`` — (байты, media-type)
+    обложки EPUB/FB2 либо None.
     """
 
     text: str
@@ -142,6 +145,8 @@ def decode_book_bytes(data: bytes) -> str:
 
 def read_book_bytes(data: bytes) -> str:
     """Текст из байтов любого поддерживаемого формата (.txt или .epub)."""
+    if is_fb2_bytes(data):  # раньше EPUB: .fb2.zip тоже ZIP с сигнатурой PK
+        return fb2_to_text(parse_fb2(data))
     if is_epub_bytes(data):
         return epub_to_text(parse_epub(data))
     return decode_book_bytes(data)
@@ -159,6 +164,9 @@ def read_book_full(path: str | Path) -> tuple[str, list[Chapter] | None]:
     обычный ``split_chapters`` по ключевому слову).
     """
     data = Path(path).read_bytes()
+    if is_fb2_bytes(data):
+        book = parse_fb2(data)
+        return fb2_to_text(book), list(book.chapters)
     if is_epub_bytes(data):
         book = parse_epub(data)
         return epub_to_text(book), list(book.chapters)
@@ -173,6 +181,18 @@ def read_book_full_detailed(path: str | Path) -> LoadedBook:
     """
     data = Path(path).read_bytes()
     book_id = book_id_for_bytes(data)
+    if is_fb2_bytes(data):
+        fb2 = parse_fb2(data)
+        return LoadedBook(
+            text=fb2_to_text(fb2),
+            chapters=list(fb2.chapters),
+            book_id=book_id,
+            format="fb2",
+            title=fb2.title,
+            author=fb2.author,
+            cover=fb2.cover,
+            size_bytes=len(data),
+        )
     if is_epub_bytes(data):
         book = parse_epub(data)
         return LoadedBook(

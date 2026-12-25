@@ -45,6 +45,7 @@ from .epub import (
     is_epub_bytes,
     parse_epub,
 )
+from .fb2 import Fb2Book, Fb2Error, fb2_to_text, is_fb2_bytes, parse_fb2
 from .library import (
     BOOK_SUFFIXES,
     COVER_MEDIA_EXTENSIONS,
@@ -98,6 +99,8 @@ __all__ = [
     "DialogueBalance",
     "EpubBook",
     "EpubError",
+    "Fb2Book",
+    "Fb2Error",
     "ImportSummary",
     "LoadedBook",
     "MentionRow",
@@ -120,6 +123,7 @@ __all__ = [
     "epub_to_text",
     "export_markdown",
     "extract_cover",
+    "fb2_to_text",
     "find_duplicate",
     "find_occurrences",
     "find_repetitions",
@@ -127,9 +131,11 @@ __all__ = [
     "format_reading_time",
     "guess_title",
     "is_epub_bytes",
+    "is_fb2_bytes",
     "iter_book_files",
     "longest_sentences",
     "parse_epub",
+    "parse_fb2",
     "parse_names",
     "proofread",
     "read_book",

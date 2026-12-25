@@ -31,7 +31,8 @@ __all__ = [
 ]
 
 # Файлы книг, которые умеет импорт папкой и библиотека в целом.
-BOOK_SUFFIXES = {".txt", ".epub"}
+# .fb2.zip ловится отдельно по полному имени (suffix у него .zip).
+BOOK_SUFFIXES = {".txt", ".epub", ".fb2"}
 
 _CHAPTER_MARKER_RE = re.compile(
     r"^\s*(глава|часть|книга|раздел|chapter|part)\s+[\w.\-]{1,16}\s*$",
@@ -66,7 +67,7 @@ class BookRecord:
     path: str
     title: str
     author: str = ""
-    format: str = "txt"  # "txt" | "epub"
+    format: str = "txt"  # "txt" | "epub" | "fb2"
     chapters: int = 0
     words: int = 0
     size_bytes: int = 0
@@ -119,7 +120,7 @@ class BookRecord:
             path=path,
             title=text_field("title"),
             author=text_field("author"),
-            format=fmt if fmt in ("txt", "epub") else "txt",
+            format=fmt if fmt in ("txt", "epub", "fb2") else "txt",
             chapters=int_field("chapters"),
             words=int_field("words"),
             size_bytes=int_field("size_bytes"),
@@ -194,7 +195,7 @@ def build_record(
         path=str(path),
         title=resolved_title,
         author=author.strip(),
-        format="epub" if format == "epub" else "txt",
+        format=format if format in ("epub", "fb2") else "txt",
         chapters=max(0, chapters),
         words=max(0, words),
         size_bytes=max(0, size_bytes),
@@ -231,7 +232,11 @@ def iter_book_files(root: str | Path) -> list[Path]:
         (
             path
             for path in folder.rglob("*")
-            if path.is_file() and path.suffix.casefold() in BOOK_SUFFIXES
+            if path.is_file()
+            and (
+                path.suffix.casefold() in BOOK_SUFFIXES
+                or path.name.casefold().endswith(".fb2.zip")
+            )
         ),
         key=lambda path: str(path).casefold(),
     )
