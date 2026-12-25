@@ -904,6 +904,12 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(reader)
         return reader
 
+    def _open_reader_with_query(self, query: str) -> None:
+        """Открыть читалку и найти слово из «Лаборатории текста» по всей книге."""
+        reader = self.open_reader()
+        if reader is not None:
+            reader.apply_search_query(query.strip(), whole_word=True)
+
     def open_reader(self) -> ReaderWindow | None:
         if not self._text:
             return None
@@ -965,6 +971,7 @@ class MainWindow(QMainWindow):
             self, self._text, self._config, chapters=self._book_chapters
         )
         analytics.back_requested.connect(self._show_home)
+        analytics.word_activated.connect(self._open_reader_with_query)
         self._analytics_window = analytics
         self._analytics_cache = (key, analytics)
         self._stack.addWidget(analytics)
