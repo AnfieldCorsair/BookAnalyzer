@@ -1,0 +1,98 @@
+"""Типы данных чистого ядра анализа текста.
+
+Модуль не зависит от UI (ни Qt, ни Tk) — только стандартные dataclasses.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Chapter:
+    """Одна глава книги: заголовок и тело (без заголовка)."""
+
+    title: str
+    content: str
+
+
+@dataclass(frozen=True)
+class BookStats:
+    """Базовая статистика книги (характеризация legacy-поведения)."""
+
+    chars: int
+    words: int
+    pages_a4: int
+    pages_a5: int
+    reading_minutes: int
+
+
+@dataclass(frozen=True)
+class DialogueBalance:
+    """Баланс авторского текста и диалогов.
+
+    ВНИМАНИЕ (известная особенность legacy 0.1.0): реплика, одновременно
+    начинающаяся с тире и содержащая фрагменты в кавычках «…», учитывается
+    в ``dialogue_chars`` дважды, поэтому ``dialogue_percent`` может
+    превысить 100%. Поведение сохранено для паритета и покрыто тестом;
+    исправление — отдельным изменением после переезда UI.
+    """
+
+    dialogue_chars: int
+    total_chars: int
+    dialogue_percent: float
+    author_percent: float
+
+
+@dataclass(frozen=True)
+class WordCount:
+    word: str
+    count: int
+
+
+@dataclass(frozen=True)
+class SentenceInfo:
+    """Одно предложение из топа самых длинных."""
+
+    word_count: int
+    chapter_title: str
+    text: str
+
+    @property
+    def preview(self) -> str:
+        return sentence_preview(self.text)
+
+
+@dataclass(frozen=True)
+class Repetition:
+    """Близкий повтор слова внутри главы (тавтология)."""
+
+    chapter_title: str
+    word: str
+    context: str
+
+
+@dataclass(frozen=True)
+class MentionRow:
+    chapter_title: str
+    counts: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class MentionTable:
+    names: tuple[str, ...]
+    rows: tuple[MentionRow, ...]
+
+
+@dataclass(frozen=True)
+class ProofreadIssue:
+    """Одно замечание корректора. ``line_number`` — 1-based."""
+
+    kind: str
+    context: str
+    line_number: int
+
+
+def sentence_preview(text: str, width: int = 60) -> str:
+    """Предпросмотр предложения как в legacy UI: первые ``width`` символов + «...»."""
+    return (text[:width] + "...") if len(text) > width else text

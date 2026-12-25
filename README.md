@@ -44,13 +44,22 @@
 
 ## Быстрый старт
 
-Требуется Python 3.x со стандартным модулем `tkinter` (сторонние pip-зависимости не используются; на части дистрибутивов Linux пакет `tkinter` ставится отдельно, например `python3-tk`).
+> **Миграция на PySide6 идёт по фазам** (см. «Структура репозитория» и `CHANGELOG.md`): рабочая версия пока — legacy на `tkinter`. Чистое ядро (`book_analyzer.core`) уже вынесено в пакет и покрыто тестами, графический интерфейс на PySide6 — фаза 2.
+
+Требуется Python 3.x со стандартным модулем `tkinter` (на части дистрибутивов Linux пакет `tkinter` ставится отдельно, например `python3-tk`).
 
 ```bash
-python book_analyzer.py
+python legacy/book_analyzer.py
 ```
 
 На Windows файл также можно запускать двойным кликом.
+
+Для разработки ядра и тестов:
+
+```bash
+pip install -e ".[dev]"   # ставит PySide6-Essentials, pytest, pytest-qt
+PYTHONPATH=src python -m pytest tests/unit -q
+```
 
 ## Настройки (`config.json`)
 
@@ -67,15 +76,31 @@ python book_analyzer.py
 ## Структура репозитория
 
 ```text
-book_analyzer.py   Единый модуль приложения (832 строки):
-                   ConfigManager, set_dark_title_bar, AnalyticsWindow,
-                   SettingsWindow, ScrollableChapterList, ReaderWindow, BookAnalyzerApp
+src/book_analyzer/ Пакет приложения (миграция на PySide6, фаза 1):
+  core/            Чистая логика без UI: text_io (UTF-8→CP1251), chapters
+                   (единый парсер глав и поиск), stats, analysis (все 6
+                   вкладок «Лаборатории»), models (dataclasses)
+  config.py        ConfigManager: JSON-настройки, темы, закладки
+  app.py           Точка входа будущего PySide6 UI (пока — заглушка фазы 1)
+legacy/            Замороженный монолит 0.1.0 без изменений (832 строки, Tkinter):
+                   ConfigManager, AnalyticsWindow, SettingsWindow,
+                   ScrollableChapterList, ReaderWindow, BookAnalyzerApp
+tests/unit/        Unit/characterization-тесты ядра (без экрана и без Qt)
+pyproject.toml     Метаданные проекта, зависимости (PySide6-Essentials),
+                   dev-инструменты (pytest, pytest-qt)
+.github/workflows/ CI: unit-тесты ядра на Python 3.10–3.13
 README.md          Документация проекта
 CHANGELOG.md       История изменений
 LICENSE            Лицензия MITNC-1.0 (LicenseRef-MITNC-1.0)
 .gitattributes     Нормализация окончаний строк
 .gitignore         Исключения Git
 ```
+
+План миграции (фазы): 1) ядро + characterization-тесты — готово; 2) PySide6 UI
+(читалка, лаборатория, настройки; `pytest-qt`, offscreen в CI); 3) переключение
+точки входа и удаление legacy; 4) сборка `.exe` (PyInstaller/pyside6-deploy).
+Дальнейшее развитие — EPUB, библиотека книг и аннотации (схема БД уже
+предусмотрена игнорируемыми путями в `.gitignore`).
 
 ## Системные требования
 
@@ -94,9 +119,9 @@ LICENSE            Лицензия MITNC-1.0 (LicenseRef-MITNC-1.0)
 - Глобальный поиск в читалке проверяет только тело глав (без заголовков) и показывает список названий глав без счётчиков и переходов.
 - Прокрутка оглавления в читалке колесом мыши отключена (`<MouseWheel>` привязан к пустому обработчику) — для прокрутки используется полоса прокрутки.
 - Переключение темы в настройках пересоздаёт виджеты главного окна и сбрасывает отображаемое имя файла и статистику на `---`, хотя текст и путь остаются в памяти; появление кнопки `Продолжить с закладки` запрашивается однократно через 1 с после открытия окна чтения.
-- В множестве `STOP_WORDS` продублированы слова `что` и `как` (88 записей, 86 уникальных слов); логика разбиения на главы продублирована между `AnalyticsWindow` и `ReaderWindow`.
+- В legacy-модуле `STOP_WORDS` продублированы слова `что` и `как` (88 записей, 86 уникальных слов); логика разбиения на главы там продублирована между `AnalyticsWindow` и `ReaderWindow` (в `book_analyzer.core` парсер один, дубли в стоп-словах убраны).
 - Путь `config.json` задан относительно текущей рабочей директории.
-- Автоматические тесты, файлы упаковки (`pyproject.toml`, `requirements.txt`), git-теги и релизы GitHub отсутствуют; в истории кода есть единственный коммит `1097b8a` (`Legacy Version 0.1.0`), тогда как в интерфейсе отображается версия `v7.1`.
+- Unit-тесты ядра и `pyproject.toml` добавлены в фазе 1 миграции; UI-тесты, сборка `.exe`, git-теги и релизы GitHub появятся в следующих фазах. В истории кода есть единственный коммит `1097b8a` (`Legacy Version 0.1.0`), тогда как в интерфейсе отображается версия `v7.1`.
 
 ## Лицензия
 

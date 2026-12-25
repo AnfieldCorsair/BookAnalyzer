@@ -1,0 +1,70 @@
+"""Чистое ядро BookAnalyzer: анализ текста без UI-зависимостей.
+
+PySide6 UI (фаза 2 миграции) и legacy Tkinter (``legacy/``) используют
+или использовали этот пакет как единственный источник логики.
+"""
+
+from .analysis import (
+    STOP_WORDS,
+    count_mentions,
+    dialogue_balance,
+    find_repetitions,
+    longest_sentences,
+    parse_names,
+    proofread,
+    top_words,
+    water_level,
+    water_percentage,
+)
+from .chapters import (
+    chapters_containing,
+    clamp_chapter_index,
+    find_occurrences,
+    split_chapters,
+)
+from .models import (
+    BookStats,
+    Chapter,
+    DialogueBalance,
+    MentionRow,
+    MentionTable,
+    ProofreadIssue,
+    Repetition,
+    SentenceInfo,
+    WordCount,
+    sentence_preview,
+)
+from .stats import basic_stats, format_int, format_reading_time
+from .text_io import decode_book_bytes, read_book
+
+__all__ = [
+    "STOP_WORDS",
+    "BookStats",
+    "Chapter",
+    "DialogueBalance",
+    "MentionRow",
+    "MentionTable",
+    "ProofreadIssue",
+    "Repetition",
+    "SentenceInfo",
+    "WordCount",
+    "basic_stats",
+    "chapters_containing",
+    "clamp_chapter_index",
+    "count_mentions",
+    "decode_book_bytes",
+    "dialogue_balance",
+    "find_occurrences",
+    "find_repetitions",
+    "format_int",
+    "format_reading_time",
+    "longest_sentences",
+    "parse_names",
+    "proofread",
+    "read_book",
+    "sentence_preview",
+    "split_chapters",
+    "top_words",
+    "water_level",
+    "water_percentage",
+]
