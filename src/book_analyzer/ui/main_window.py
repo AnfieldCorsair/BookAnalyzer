@@ -19,10 +19,12 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -41,6 +43,7 @@ from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
     BookRecord,
     Chapter,
+    ImportSummary,
     LoadedBook,
     basic_stats,
     book_id_for_path,
@@ -48,6 +51,7 @@ from book_analyzer.core import (
     extract_cover,
     format_int,
     format_reading_time,
+    iter_book_files,
     read_book_full_detailed,
     split_chapters,
 )
@@ -140,6 +144,14 @@ class MainWindow(QMainWindow):
             lambda _text: self._refresh_recent_books()
         )
         library_controls.addWidget(self.library_search_edit)
+        self.library_collection_combo = QComboBox()
+        self.library_collection_combo.setObjectName("libraryCollectionCombo")
+        self.library_collection_combo.setToolTip("Фильтр по коллекции книг")
+        self.library_collection_combo.addItem("Все коллекции", None)
+        self.library_collection_combo.currentIndexChanged.connect(
+            lambda _index: self._refresh_recent_books()
+        )
+        library_controls.addWidget(self.library_collection_combo)
         self.library_sort_combo = QComboBox()
         self.library_sort_combo.setObjectName("librarySortCombo")
         for caption, order in (
@@ -152,6 +164,13 @@ class MainWindow(QMainWindow):
             lambda _index: self._refresh_recent_books()
         )
         library_controls.addWidget(self.library_sort_combo)
+        self.library_import_button = QPushButton("Импорт папки…")
+        self.library_import_button.setObjectName("libraryImportButton")
+        self.library_import_button.setToolTip(
+            "Добавить в библиотеку все книги (.txt/.epub) из папки с подпапками"
+        )
+        self.library_import_button.clicked.connect(self.open_import_folder_dialog)
+        library_controls.addWidget(self.library_import_button)
         library_layout.addLayout(library_controls)
 
         self.recent_books_list = QListWidget()
@@ -534,6 +553,105 @@ class MainWindow(QMainWindow):
             lines.append("файл не найден")
         return "\n".join(lines)
 
+    def _sync_collection_combo(self) -> str | None:
+        """Пересобрать список коллекций в фильтре; вернуть выбранную (None — все)."""
+        combo = getattr(self, "library_collection_combo", None)
+        if combo is None:
+            return None
+        selected = combo.currentData()
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("Все коллекции", None)
+            for name in self._library.collections():
+                combo.addItem(name, name)
+            index = combo.findData(selected) if selected else 0
+            combo.setCurrentIndex(max(index, 0))
+        finally:
+            combo.blockSignals(False)
+        data = combo.currentData()
+        return data if isinstance(data, str) else None
+
+    def assign_collection(self, path: str | Path, collection: str) -> bool:
+        """Назначить коллекцию книге по пути (пустое имя — убрать коллекцию)."""
+        record = self._library.find_by_path(path)
+        if record is None:
+            return False
+        self._library.set_collection(record.book_id, collection)
+        self._refresh_recent_books()
+        return True
+
+    def import_books_from_folder(self, folder: str | Path) -> ImportSummary:
+        """Импортировать все книги папки (рекурсивно) в библиотеку.
+
+        Текущая открытая книга не меняется; импортированные получают
+        коллекцию с именем папки. Ошибки по файлам собираем в сводку,
+        импорт остальных не прерываем.
+        """
+        folder_path = Path(folder)
+        files = iter_book_files(folder_path)
+        keyword = str(self._config.get("keyword") or "глава")
+        added = updated = 0
+        errors: list[tuple[str, str]] = []
+        for book_path in files:
+            try:
+                loaded = read_book_full_detailed(book_path)
+            except Exception as exc:  # noqa: BLE001 - одна битая книга не блокирует импорт
+                errors.append((str(book_path), str(exc)))
+                continue
+            existed = self._library.get(loaded.book_id) or self._library.find_by_path(book_path)
+            chapters_count = (
+                len(loaded.chapters)
+                if loaded.chapters
+                else len(split_chapters(loaded.text, keyword))
+            )
+            record = build_record(
+                book_id=loaded.book_id,
+                path=str(book_path),
+                title=loaded.title,
+                author=loaded.author,
+                format=loaded.format,
+                chapters=chapters_count,
+                words=basic_stats(loaded.text).words,
+                size_bytes=loaded.size_bytes,
+                collection=folder_path.name,
+                text=loaded.text,
+            )
+            self._library.upsert(record, cover_data=loaded.cover, save=False)
+            if existed is not None:
+                updated += 1
+            else:
+                added += 1
+        if added or updated:
+            self._library.save()
+            if self._library.last_save_error:
+                self.statusBar().showMessage(
+                    f"Библиотека не сохранена: {self._library.last_save_error}", 8000
+                )
+        self._refresh_recent_books()
+        return ImportSummary(added=added, updated=updated, errors=tuple(errors))
+
+    def open_import_folder_dialog(self) -> ImportSummary | None:
+        """Выбор папки + импорт с итоговым сообщением (обёртка над тестом-дружественным API)."""
+        folder = QFileDialog.getExistingDirectory(self, "Папка с книгами")
+        if not folder:
+            return None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            summary = self.import_books_from_folder(folder)
+        finally:
+            QApplication.restoreOverrideCursor()
+        lines = [
+            f"Добавлено книг: {summary.added}",
+            f"Обновлено уже бывших в библиотеке: {summary.updated}",
+        ]
+        if summary.errors:
+            lines.append(f"Не удалось прочитать файлов: {len(summary.errors)}")
+            for path, error in summary.errors[:5]:
+                lines.append(f"• {Path(path).name}: {error}")
+        QMessageBox.information(self, "Импорт папки", "\n".join(lines))
+        return summary
+
     def _refresh_recent_books(self) -> None:
         """Пересобрать карточки библиотеки (имя сохранено для совместимости)."""
         if not hasattr(self, "recent_books_list"):
@@ -553,9 +671,12 @@ class MainWindow(QMainWindow):
         search = getattr(self, "library_search_edit", None)
         if search is not None:
             query = search.text().strip().casefold()
+        collection_filter = self._sync_collection_combo()
         records = self._library.list_books(order)
         shown = 0
         for record in records:
+            if collection_filter is not None and record.collection != collection_filter:
+                continue
             if query and query not in (
                 f"{record.title} {record.author} {record.path}".casefold()
             ):
@@ -564,7 +685,18 @@ class MainWindow(QMainWindow):
             item.setIcon(self._cover_icon(record))
             item.setData(Qt.ItemDataRole.UserRole, record.path)
             item.setData(Qt.ItemDataRole.UserRole + 1, record.book_id)
-            item.setToolTip("\n".join(p for p in (record.title, record.author, record.path) if p))
+            item.setToolTip(
+                "\n".join(
+                    p
+                    for p in (
+                        record.title,
+                        record.author,
+                        f"Коллекция: {record.collection}" if record.collection else "",
+                        record.path,
+                    )
+                    if p
+                )
+            )
             if not Path(record.path).is_file():
                 item.setForeground(QColor("#8a8a8a"))
             self.recent_books_list.addItem(item)
@@ -597,6 +729,11 @@ class MainWindow(QMainWindow):
         folder_action = None
         if Path(path).parent.is_dir():
             folder_action = menu.addAction("Открыть папку с книгой")
+        collection_action = menu.addAction("В коллекцию…")
+        clear_collection_action = None
+        record = self._library.find_by_path(path)
+        if record is not None and record.collection:
+            clear_collection_action = menu.addAction("Убрать из коллекции")
         menu.addSeparator()
         remove_action = menu.addAction("Убрать из библиотеки")
         chosen = menu.exec(self.recent_books_list.viewport().mapToGlobal(position))
@@ -607,6 +744,18 @@ class MainWindow(QMainWindow):
                 self.open_bookmark()
         elif folder_action is not None and chosen is folder_action:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+        elif chosen is collection_action:
+            current_name = record.collection if record is not None else ""
+            name, accepted = QInputDialog.getText(
+                self,
+                "Коллекция",
+                "Название коллекции (пустое — без коллекции):",
+                text=current_name,
+            )
+            if accepted:
+                self.assign_collection(path, name)
+        elif clear_collection_action is not None and chosen is clear_collection_action:
+            self.assign_collection(path, "")
         elif chosen is remove_action:
             self.remove_from_library(path)
 
