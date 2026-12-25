@@ -199,7 +199,7 @@ def test_iter_book_files_recursive_sorted(tmp_path):
     sub.mkdir()
     (sub / "c.txt").write_text("текст", encoding="utf-8")
     found = iter_book_files(tmp_path)
-    assert [p.name for p in found] == ["A.TXT", "b.epub", "c.txt"]
+    assert [p.name for p in found] == ["A.TXT", "b.epub", "notes.md", "c.txt"]  # #18: .md теперь тоже книга
     assert iter_book_files(tmp_path / "нет-такой") == []
 
 
@@ -258,3 +258,26 @@ def test_update_path_preserves_metadata(tmp_path):
     assert updated.collection == "Классика"
     assert store.get("abc") == updated
     assert store.update_path("missing", "/x") is None
+
+
+# --- #18: операции над коллекциями -------------------------------------------
+
+
+def test_store_collection_rename_merge_delete_many(tmp_path):
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    for book_id, coll in (("a", "Фантастика"), ("b", "Фантастика"), ("c", "Классика")):
+        store.upsert(_record(book_id=book_id, path=f"/books/{book_id}.txt", collection=coll))
+
+    assert store.rename_collection("Фантастика", "Фэнтези") == 2
+    assert store.collections() == ["Классика", "Фэнтези"]
+
+    assert store.merge_collection("Классика", "Фэнтези") == 1
+    assert store.collections() == ["Фэнтези"]
+
+    assert store.set_collection_many(["a", "missing"], "") == 1
+    assert store.get("a").collection == ""
+    assert store.collections() == ["Фэнтези"]
+
+    assert store.delete_collection("Фэнтези") == 2
+    assert store.collections() == []
+    assert all(not r.collection for r in store.list_books())

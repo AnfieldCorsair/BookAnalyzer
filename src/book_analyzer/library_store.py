@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -348,6 +348,51 @@ class LibraryStore:
         self._books[book_id] = updated
         self.save()
         return updated
+
+    def set_collection_many(
+        self, book_ids: Iterable[str], collection: str
+    ) -> int:
+        """Назначить коллекцию сразу нескольким книгам (один сейв, пакетно)."""
+        target = collection.strip()
+        changed = 0
+        for book_id in book_ids:
+            record = self._books.get(book_id)
+            if record is None or record.collection == target:
+                continue
+            self._books[book_id] = replace(record, collection=target)
+            changed += 1
+        if changed:
+            self.save()
+        return changed
+
+    def _rewrite_collection(
+        self, predicate: Callable[[BookRecord], bool], target: str
+    ) -> int:
+        changed = 0
+        for book_id, record in list(self._books.items()):
+            if predicate(record) and record.collection != target:
+                self._books[book_id] = replace(record, collection=target)
+                changed += 1
+        if changed:
+            self.save()
+        return changed
+
+    def rename_collection(self, old: str, new: str) -> int:
+        """Переименовать коллекцию у всех её книг; вернуть число книг."""
+        source = old.strip()
+        if not source:
+            return 0
+        return self._rewrite_collection(
+            lambda record: record.collection == source, new.strip()
+        )
+
+    def merge_collection(self, source: str, target: str) -> int:
+        """Слить коллекцию ``source`` в ``target`` (книги source → target)."""
+        return self.rename_collection(source, target)
+
+    def delete_collection(self, name: str) -> int:
+        """Удалить коллекцию: книги остаются в библиотеке без коллекции."""
+        return self.rename_collection(name, "")
 
     def collections(self) -> list[str]:
         """Непустые названия коллекций библиотеки по алфавиту."""

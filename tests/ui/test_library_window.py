@@ -169,13 +169,14 @@ def test_import_folder_adds_books_with_collection(main_window, tmp_path):
 
     summary = main_window.import_books_from_folder(folder)
 
-    assert summary.added == 3
+    # #18: .md-документ теперь импортируется как неструктурированная книга.
+    assert summary.added == 4
     assert summary.updated == 0
     assert len(summary.errors) == 1  # broken.epub — не архив
     records = main_window.library_books()
-    assert len(records) == 3
+    assert len(records) == 4
     assert {r.collection for r in records} == {"МояПапка"}
-    assert {r.format for r in records} == {"txt", "epub"}
+    assert {r.format for r in records} == {"txt", "epub", "md"}
     # Открытая книга импортом не меняется: ничего не загружали — читалки нет.
     assert main_window.filepath is None
 
@@ -186,9 +187,11 @@ def test_import_folder_twice_updates_instead_of_duplicating(main_window, tmp_pat
 
     summary = main_window.import_books_from_folder(folder)
 
+    # #18: неизменные файлы пропускаются по кэшу хэша, а не обновляются.
     assert summary.added == 0
-    assert summary.updated == 3
-    assert len(main_window.library_books()) == 3
+    assert summary.updated == 0
+    assert summary.skipped == 4
+    assert len(main_window.library_books()) == 4
 
 
 def test_import_empty_folder_is_noop(main_window, tmp_path):
@@ -379,3 +382,131 @@ def test_manual_reseed_adds_missing_recent_books(main_window, config, tmp_path):
     assert len(main_window.library_books()) == 2
     # Кнопка на панели библиотеки подключена к тому же действию.
     assert main_window.library_reseed_button is not None
+
+
+# --- #18: фоновый импорт, коллекции, документы -------------------------------
+
+
+def test_import_skips_unchanged_and_applies_new_collection(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+    first = main_window.import_books_from_folder(folder, collection="Первая")
+    assert first.added == 4
+
+    second = main_window.import_books_from_folder(folder, collection="Вторая")
+    assert second.added == 0 and second.updated == 0 and second.skipped == 4
+    assert {r.collection for r in main_window.library_books()} == {"Вторая"}
+
+
+def test_import_changed_file_is_updated_not_skipped(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+    main_window.import_books_from_folder(folder)
+    (folder / "one.txt").write_text(
+        "Совсем другой заголовок\nГлава 1\nНовый текст.", encoding="utf-8"
+    )
+
+    summary = main_window.import_books_from_folder(folder)
+
+    assert summary.updated == 1
+    assert summary.skipped == 3
+    titles = {r.title for r in main_window.library_books()}
+    assert "Совсем другой заголовок" in titles
+
+
+def test_import_nested_collections_by_relative_path(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+
+    summary = main_window.import_books_from_folder(
+        folder, collection="База", nested=True
+    )
+
+    assert summary.added == 4
+    by_title = {r.title: r.collection for r in main_window.library_books()}
+    assert by_title["Электронная Книга"] == "База"
+    assert by_title["Тихий Дон"] == "База/вложенная"
+
+
+def test_import_cancelled_before_start_adds_nothing(main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+
+    summary = main_window.import_books_from_folder(
+        folder, cancel_requested=lambda: True
+    )
+
+    assert summary.cancelled is True
+    assert summary.added == 0
+    assert main_window.library_books() == []
+
+
+def test_background_folder_import_thread(qtbot, main_window, tmp_path):
+    folder = _make_import_folder(tmp_path)
+    seen: list[tuple[int, int]] = []
+
+    thread, worker = main_window.start_folder_import(
+        folder, collection="Фон", autostart=False
+    )
+    worker.progress.connect(lambda done, total, _p: seen.append((done, total)))
+    with qtbot.waitSignal(worker.finished, timeout=30000) as finished:
+        thread.start()
+    summary = finished.args[0]
+
+    assert summary.added == 4
+    assert summary.errors and len(summary.errors) == 1
+    assert seen  # прогресс по ходу импорта приходил
+    assert {r.collection for r in main_window.library_books()} == {"Фон"}
+
+
+def test_import_markdown_document_as_book(main_window, tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "story.md").write_text(
+        "# Мой рассказ\nПервый текст.\n## Вторая часть\nЕщё текст.",
+        encoding="utf-8",
+    )
+
+    summary = main_window.import_books_from_folder(folder)
+
+    assert summary.added == 1
+    record = main_window.library_books()[0]
+    assert record.format == "md"
+    assert record.title == "Мой рассказ"
+    assert record.chapters >= 1
+
+
+def test_collection_manager_rename_merge_delete_bulk(main_window, tmp_path):
+    from book_analyzer.ui.collection_manager import CollectionManagerDialog
+
+    folder = _make_import_folder(tmp_path)
+    main_window.import_books_from_folder(folder)
+    records = {r.title: r for r in main_window.library_books()}
+    for record in records.values():  # импорт дал всем коллекцию папки — сбросим
+        main_window.assign_collection(record.path, "")
+    main_window.assign_collection(records["Мастер и Маргарита"].path, "Фантастика")
+    main_window.assign_collection(records["Тихий Дон"].path, "Классика")
+
+    dialog = CollectionManagerDialog(main_window._library)
+    assert dialog.collection_list.count() >= 2
+
+    assert dialog.apply_rename("Фантастика", "Фэнтези") == 1
+    assert main_window._library.collections() == ["Классика", "Фэнтези"]
+
+    assert dialog.apply_merge("Классика", "Фэнтези") == 1
+    assert main_window._library.collections() == ["Фэнтези"]
+
+    master_id = {r.title: r.book_id for r in main_window.library_books()}[
+        "Мастер и Маргарита"
+    ]
+    assert dialog.apply_bulk_assign([master_id], "") == 1
+    assert main_window._library.get(master_id).collection == ""
+
+    assert dialog.apply_delete("Фэнтези") == 1
+    assert main_window._library.collections() == []
+
+    # Обёртки главного окна: стор + перестройка сетки/фильтра.
+    assert main_window.rename_collection("Нет такой", "X") == 0
+    main_window.assign_collection(records["Тихий Дон"].path, "Временный")
+    assert main_window.delete_collection("Временный") == 1
+    combo_texts = [
+        main_window.library_collection_combo.itemText(i)
+        for i in range(main_window.library_collection_combo.count())
+    ]
+    assert "Все коллекции" in combo_texts
