@@ -54,6 +54,13 @@ jobs:
             if ($inSection) { $body.Add($line) }
           }
           if ($body.Count -eq 0) { throw "No CHANGELOG section for version $version" }
+          # Дата заголовка секции обязана совпадать с UTC-датой коммита тега (#27):
+          # локальная дата тега (+03:00) уже давала расхождение 26-е против 25-го.
+          $heading = $lines | Where-Object { $_ -match $pattern } | Select-Object -First 1
+          if ($heading -notmatch "— (\d{4}-\d{2}-\d{2})") { throw "CHANGELOG heading for $version has no date" }
+          $sectionDate = $Matches[1]
+          $tagDate = [DateTimeOffset]::FromUnixTimeSeconds([long](git log -1 --format=%ct)).UtcDateTime.ToString("yyyy-MM-dd")
+          if ($sectionDate -ne $tagDate) { throw "CHANGELOG date $sectionDate != tag (UTC) date $tagDate" }
           ($body -join "`n").Trim() | Out-File -FilePath release-notes.md -Encoding utf8
           echo "Release notes extracted for $version"
       - name: Build with PyInstaller
