@@ -312,6 +312,73 @@ def main() -> int:
             grab(analytics, "analytics-words.png")
             analytics.close()
 
+        # Страница статистики чтения (#27): седим демо-журнал за последние дни —
+        # серия, законченная книга и теплокарта в кадре.
+        from datetime import date as _date, datetime as _datetime, time as _time, timedelta as _timedelta
+
+        from book_analyzer.core import ReadingSegment, ReadingSession
+
+        def _demo_segment(day, start_min, dur_min, chapter, w_from, w_to):
+            start = _datetime.combine(day, _time(19, 0)) + _timedelta(minutes=start_min)
+            return ReadingSegment(
+                chapter_index=chapter,
+                started_at=start.isoformat(),
+                ended_at=(start + _timedelta(minutes=dur_min)).isoformat(),
+                word_from=w_from,
+                word_to=w_to,
+            )
+
+        def _demo_session(sid, book, title, segments):
+            return ReadingSession(
+                id=sid,
+                book_id=book,
+                path=f"/demo/{book}.txt",
+                title=title,
+                started_at=segments[0].started_at,
+                ended_at=segments[-1].ended_at,
+                book_words=1000,
+                chapter_count=3,
+                segments=tuple(segments),
+            )
+
+        today_demo = _date.today()
+        store = window._reading_store
+        store.append_session(
+            _demo_session(
+                "demo-today",
+                "demoa",
+                "Химик и Сигнал",
+                [
+                    _demo_segment(today_demo, 0, 25, 2, 700, 990),
+                    _demo_segment(today_demo, 30, 15, 2, 990, 1000),
+                ],
+            )
+        )
+        store.append_session(
+            _demo_session(
+                "demo-yesterday",
+                "demoa",
+                "Химик и Сигнал",
+                [_demo_segment(today_demo - _timedelta(days=1), 0, 30, 1, 300, 600)],
+            )
+        )
+        store.append_session(
+            _demo_session(
+                "demo-before",
+                "demob",
+                "Тихий Дон",
+                [
+                    _demo_segment(
+                        today_demo - _timedelta(days=2), 0, 30, 0, 0, 200
+                    )
+                ],
+            )
+        )
+        stats_window = window.open_reading_stats()
+        window.resize(1000, 820)
+        grab(stats_window, "reading-stats.png")
+        stats_window.close()
+
         from book_analyzer.ui.settings_dialog import SettingsDialog
 
         settings = SettingsDialog(config, window)
