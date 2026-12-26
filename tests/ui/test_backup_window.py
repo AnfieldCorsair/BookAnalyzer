@@ -155,3 +155,80 @@ def test_backup_dialogs_round_trip(main_window, qtbot, tmp_path, monkeypatch):
     assert (imported.books_added, imported.annotations_added) == (1, 1)
     assert "Добавлено книг: 1" in shown[-1]
     assert len(fresh.library_books()) == 1
+
+
+# --- #28 meta_plus: журнал, мета конфига, откат обложек ----------------------
+
+
+def test_meta_plus_round_trip_sessions_bookmarks_goal(
+    main_window, qtbot, tmp_path
+):
+    from book_analyzer.core import ReadingSegment, ReadingSession
+
+    book_path, book_id = _seed_window(main_window, tmp_path)
+    main_window._config.save_bookmark(str(book_path), 0, 0.25)
+    main_window._config.set("reading_goal_minutes", 33)
+    seg = ReadingSegment(
+        chapter_index=0,
+        started_at="2026-12-20T10:00:00+03:00",
+        ended_at="2026-12-20T10:30:00+03:00",
+        word_from=0,
+        word_to=100,
+    )
+    main_window._reading_store.append_session(
+        ReadingSession(
+            id="sess-meta-1",
+            book_id=book_id,
+            path=str(book_path),
+            title="Электронная Книга",
+            started_at=seg.started_at,
+            ended_at=seg.ended_at,
+            book_words=1000,
+            chapter_count=1,
+            segments=(seg,),
+            author="Электронный Автор",
+        )
+    )
+    target = tmp_path / "meta.zip"
+    summary = main_window.export_backup(target)
+    assert summary.sessions == 1
+
+    other = _fresh_window(qtbot, tmp_path, "other2")
+    imported = other.import_backup(target)
+    assert imported.sessions_added == 1
+    sessions = other._reading_store.list_sessions()
+    assert [s.id for s in sessions] == ["sess-meta-1"]
+    assert sessions[0].author == "Электронный Автор"
+    # Закладка и цель чтения дополнились из архива.
+    assert other._config.get_bookmark(str(book_path)) is not None
+    assert other._config.get("reading_goal_minutes") == 33
+
+    # Повторный импорт сессий не дублирует.
+    again = other.import_backup(target)
+    assert again.sessions_added == 0
+    assert len(other._reading_store.list_sessions()) == 1
+
+
+def test_import_rollback_removes_new_covers_on_library_save_failure(
+    main_window, qtbot, tmp_path, monkeypatch
+):
+    _book_path, _book_id = _seed_window(main_window, tmp_path)
+    target = tmp_path / "backup.zip"
+    main_window.export_backup(target)
+
+    other = _fresh_window(qtbot, tmp_path, "other3")
+
+    def failing_save() -> bool:
+        other._library.last_save_error = "диск переполнен"
+        return False
+
+    monkeypatch.setattr(other._library, "save", failing_save)
+    summary = other.import_backup(target)
+
+    assert summary.books_added == 0 and summary.covers_written == 0
+    assert any("отменён" in warning for warning in summary.warnings)
+    assert other.library_books() == []  # библиотека откачена перечитыванием
+    covers_dir = other._library.covers_dir
+    remaining = list(covers_dir.iterdir()) if covers_dir.is_dir() else []
+    assert remaining == []  # обложки-сироты убраны
+    assert AnnotationStore(other._config.annotations_path).all() == []

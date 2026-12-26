@@ -314,7 +314,10 @@ def main() -> int:
 
         # Страница статистики чтения (#27): седим демо-журнал за последние дни —
         # серия, законченная книга и теплокарта в кадре.
-        from datetime import date as _date, datetime as _datetime, time as _time, timedelta as _timedelta
+        from datetime import date as _date
+        from datetime import datetime as _datetime
+        from datetime import time as _time
+        from datetime import timedelta as _timedelta
 
         from book_analyzer.core import ReadingSegment, ReadingSession
 

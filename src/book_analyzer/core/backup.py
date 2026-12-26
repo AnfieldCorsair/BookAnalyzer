@@ -2,12 +2,18 @@
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """Резервная копия библиотеки одним ZIP-архивом: домен и формат (без Qt).
 
-Состав архива:
+Состав архива (формат 2, «meta_plus», #28):
 
 - ``manifest.json`` — формат/версия/дата экспорта и счётчики;
 - ``library.json`` — записи библиотеки (тот же JSON, что у стора);
 - ``annotations.json`` — заметки и закладки-выделения;
+- ``reading_log.json`` — журнал чтения (сессии);
+- ``config_meta.json`` — метаданные конфига: закладки, типографика
+  книг, недавние книги, цель чтения, глобальные шрифты;
 - ``covers/<имя файла>`` — байты обложек.
+
+Сами файлы книг в архив не входят (как и раньше). Архив формата 1
+(без журнала и метаданных) читается по-прежнему.
 
 Чтение строгое к рамке (архив не ZIP, нет манифеста, чужая или будущая
 версия формата, битый JSON верхнего уровня — ``BackupError``) и
@@ -32,6 +38,7 @@ from typing import Any
 from .annotations import Annotation
 from .epub import MAX_COVER_SIZE
 from .library import BookRecord, utc_now_iso
+from .reading import ReadingSession
 
 __all__ = [
     "BACKUP_FORMAT",
@@ -45,15 +52,33 @@ __all__ = [
 ]
 
 BACKUP_FORMAT = "bookanalyzer-backup"
-BACKUP_VERSION = 1
+BACKUP_VERSION = 2  # v2 «meta_plus»: +reading_log.json и config_meta.json (#28)
 
 MANIFEST_NAME = "manifest.json"
 LIBRARY_NAME = "library.json"
 ANNOTATIONS_NAME = "annotations.json"
+READING_LOG_NAME = "reading_log.json"
+CONFIG_META_NAME = "config_meta.json"
 COVERS_PREFIX = "covers/"
+
+JSON_MEMBER_NAMES = (
+    MANIFEST_NAME,
+    LIBRARY_NAME,
+    ANNOTATIONS_NAME,
+    READING_LOG_NAME,
+    CONFIG_META_NAME,
+)
 
 # Потолок числа записей в архиве: защита от «архивной бомбы» по количеству.
 MAX_BACKUP_ENTRIES = 200_000
+# Капы распакованного объёма (#28): суммарный JSON и одна запись. Превышение
+# суммарного — отказ архива целиком; запись крупнее капа — пропуск со счётчиком.
+MAX_BACKUP_JSON_BYTES = 64 * 1024 * 1024
+MAX_BACKUP_RECORD_BYTES = 1 * 1024 * 1024
+# Кап числа записей по типам: больше — архив целиком не наш.
+MAX_BACKUP_BOOKS = 50_000
+MAX_BACKUP_ANNOTATIONS = 200_000
+MAX_BACKUP_SESSIONS = 50_000
 
 
 class BackupError(ValueError):
@@ -72,10 +97,16 @@ class BackupData:
     skipped_books: int = 0
     skipped_annotations: int = 0
     skipped_covers: int = 0
+    sessions: tuple[ReadingSession, ...] = ()  # журнал чтения (формат 2)
+    config_meta: dict | None = None  # метаданные конфига (формат 2)
+    skipped_sessions: int = 0
+    warnings: tuple[str, ...] = ()  # расхождения манифеста с содержимым (#28)
 
     def __post_init__(self) -> None:
         if self.covers is None:
             object.__setattr__(self, "covers", {})
+        if self.config_meta is None:
+            object.__setattr__(self, "config_meta", {})
 
 
 @dataclass(frozen=True)
@@ -86,6 +117,7 @@ class BackupExportSummary:
     books: int = 0
     annotations: int = 0
     covers: int = 0
+    sessions: int = 0
 
 
 @dataclass(frozen=True)
@@ -99,6 +131,9 @@ class BackupImportSummary:
     skipped_books: int = 0
     skipped_annotations: int = 0
     skipped_covers: int = 0
+    sessions_added: int = 0
+    skipped_sessions: int = 0
+    warnings: tuple[str, ...] = ()
 
 
 def _cover_name(name: str) -> str:
@@ -114,8 +149,15 @@ def write_backup_zip(
     *,
     exported_at: str | None = None,
     app_version: str = "",
+    sessions: Sequence[ReadingSession] = (),
+    config_meta: Mapping[str, Any] | None = None,
 ) -> BackupExportSummary:
-    """Записать резервную копию ZIP-ом; ``BackupError`` при отказе записи."""
+    """Записать резервную копию ZIP-ом; ``BackupError`` при отказе записи.
+
+    Запись атомарна (#28): архив сначала пишется во временный файл рядом
+    с целью и переезжает ``replace``-ом; при неудаче исходный файл (если
+    был) не тронут, а временный убирается.
+    """
     target = Path(path)
     # Имена обложек сводим к базовым ещё на записи: в архив не попадает
     # ничего похожего на путь, а дубли после сведения перезаписываются.
@@ -132,10 +174,12 @@ def write_backup_zip(
         "books": len(books),
         "annotations": len(annotations),
         "covers": len(clean_covers),
+        "sessions": len(sessions),
     }
+    tmp_path = target.with_name(target.name + ".tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(
                 MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False)
             )
@@ -158,15 +202,36 @@ def write_backup_zip(
                     ensure_ascii=False,
                 ),
             )
+            archive.writestr(
+                READING_LOG_NAME,
+                json.dumps(
+                    {
+                        "version": 1,
+                        "sessions": [s.to_dict() for s in sessions],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+            )
+            if config_meta is not None:
+                archive.writestr(
+                    CONFIG_META_NAME,
+                    json.dumps(
+                        dict(config_meta), indent=2, ensure_ascii=False
+                    ),
+                )
             for name, data in clean_covers.items():
                 archive.writestr(COVERS_PREFIX + name, data)
+        tmp_path.replace(target)
     except (OSError, zipfile.BadZipFile) as exc:
+        tmp_path.unlink(missing_ok=True)
         raise BackupError(f"Не удалось записать резервную копию: {exc}") from exc
     return BackupExportSummary(
         path=str(target),
         books=len(books),
         annotations=len(annotations),
         covers=len(clean_covers),
+        sessions=len(sessions),
     )
 
 
@@ -184,12 +249,24 @@ def read_backup_zip(path: str | Path) -> BackupData:
         names = archive.namelist()
         if len(names) > MAX_BACKUP_ENTRIES:
             raise BackupError("В архиве слишком много файлов — это не резервная копия")
+        _check_json_total(archive, names)
         manifest = _read_manifest(archive, names)
         books, skipped_books = _read_books(archive, names)
         annotations, skipped_annotations = _read_annotations(
             archive, names
         )
+        sessions, skipped_sessions = _read_sessions(archive, names)
+        config_meta = _read_config_meta(archive, names)
         covers, skipped_covers = _read_covers(archive)
+    warnings = _manifest_count_warnings(
+        manifest,
+        {
+            "books": len(books) + skipped_books,
+            "annotations": len(annotations) + skipped_annotations,
+            "covers": len(covers) + skipped_covers,
+            "sessions": len(sessions) + skipped_sessions,
+        },
+    )
     return BackupData(
         books=books,
         annotations=annotations,
@@ -199,7 +276,57 @@ def read_backup_zip(path: str | Path) -> BackupData:
         skipped_books=skipped_books,
         skipped_annotations=skipped_annotations,
         skipped_covers=skipped_covers,
+        sessions=sessions,
+        config_meta=config_meta,
+        skipped_sessions=skipped_sessions,
+        warnings=tuple(warnings),
     )
+
+
+def _check_json_total(archive: zipfile.ZipFile, names: list[str]) -> None:
+    """Суммарный распакованный размер JSON-членов против капа (#28)."""
+    present = set(names)
+    total = 0
+    for info in archive.infolist():
+        if info.filename in JSON_MEMBER_NAMES and info.filename in present:
+            total += info.file_size
+            if total > MAX_BACKUP_JSON_BYTES:
+                raise BackupError(
+                    "Слишком большой общий объём данных в архиве — "
+                    "это не резервная копия BookAnalyzer"
+                )
+
+
+def _manifest_count_warnings(
+    manifest: dict[str, Any], actual: dict[str, int]
+) -> list[str]:
+    """Расхождения счётчиков манифеста с фактическим содержимым (#28)."""
+    labels = {
+        "books": "книг",
+        "annotations": "заметок",
+        "covers": "обложек",
+        "sessions": "сессий чтения",
+    }
+    warnings: list[str] = []
+    for key, count in actual.items():
+        claimed = manifest.get(key)
+        if isinstance(claimed, bool) or not isinstance(claimed, int):
+            continue
+        if claimed != count:
+            warnings.append(
+                f"Манифест обещает {labels.get(key, key)}: {claimed}, "
+                f"в архиве фактически: {count}"
+            )
+    return warnings
+
+
+def _record_too_big(entry: Any) -> bool:
+    """Запись крупнее per-record капа (#28) — пропускаем со счётчиком."""
+    try:
+        size = len(json.dumps(entry, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        return True
+    return size > MAX_BACKUP_RECORD_BYTES
 
 
 def _manifest_text(manifest: dict[str, Any], key: str) -> str:
@@ -252,9 +379,14 @@ def _read_books(
     payload = _read_entry_json(archive, LIBRARY_NAME)
     if not isinstance(payload, dict) or not isinstance(payload.get("books"), list):
         raise BackupError(f"{LIBRARY_NAME} в архиве повреждён и не читается")
+    if len(payload["books"]) > MAX_BACKUP_BOOKS:
+        raise BackupError(f"{LIBRARY_NAME} в архиве: слишком много записей книг")
     books: list[BookRecord] = []
     skipped = 0
     for entry in payload["books"]:
+        if _record_too_big(entry):
+            skipped += 1
+            continue
         try:
             books.append(BookRecord.from_dict(entry))
         except (TypeError, ValueError):
@@ -273,14 +405,59 @@ def _read_annotations(
         payload.get("annotations"), list
     ):
         raise BackupError(f"{ANNOTATIONS_NAME} в архиве повреждён и не читается")
+    if len(payload["annotations"]) > MAX_BACKUP_ANNOTATIONS:
+        raise BackupError(
+            f"{ANNOTATIONS_NAME} в архиве: слишком много записей заметок"
+        )
     annotations: list[Annotation] = []
     skipped = 0
     for entry in payload["annotations"]:
+        if _record_too_big(entry):
+            skipped += 1
+            continue
         try:
             annotations.append(Annotation.from_dict(entry))
         except (TypeError, ValueError):
             skipped += 1
     return tuple(annotations), skipped
+
+
+def _read_sessions(
+    archive: zipfile.ZipFile, names: list[str]
+) -> tuple[tuple[ReadingSession, ...], int]:
+    """Сессии журнала чтения из reading_log.json архива (формат 2, #28)."""
+    if READING_LOG_NAME not in names:
+        return (), 0
+    payload = _read_entry_json(archive, READING_LOG_NAME)
+    if not isinstance(payload, dict) or not isinstance(payload.get("sessions"), list):
+        raise BackupError(f"{READING_LOG_NAME} в архиве повреждён и не читается")
+    if len(payload["sessions"]) > MAX_BACKUP_SESSIONS:
+        raise BackupError(
+            f"{READING_LOG_NAME} в архиве: слишком много записей сессий"
+        )
+    sessions: list[ReadingSession] = []
+    skipped = 0
+    for entry in payload["sessions"]:
+        if _record_too_big(entry):
+            skipped += 1
+            continue
+        try:
+            sessions.append(ReadingSession.from_dict(entry))
+        except (TypeError, ValueError):
+            skipped += 1
+    return tuple(sessions), skipped
+
+
+def _read_config_meta(
+    archive: zipfile.ZipFile, names: list[str]
+) -> dict[str, Any]:
+    """Метаданные конфига из config_meta.json; отсутствие — пустой словарь."""
+    if CONFIG_META_NAME not in names:
+        return {}
+    payload = _read_entry_json(archive, CONFIG_META_NAME)
+    if not isinstance(payload, dict):
+        raise BackupError(f"{CONFIG_META_NAME} в архиве повреждён и не читается")
+    return payload
 
 
 def _read_covers(
