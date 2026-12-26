@@ -40,7 +40,7 @@ def _manifest(**overrides):
     data = {
         "format": BACKUP_FORMAT,
         "version": 1,
-        "app_version": "1.0.0a6",
+        "app_version": "1.0.0a7",
         "exported_at": NOW,
         "books": 0,
         "annotations": 0,
@@ -64,7 +64,7 @@ def test_round_trip_preserves_everything(tmp_path):
 
     target = tmp_path / "backup.zip"
     summary = write_backup_zip(
-        target, books, annotations, covers, exported_at=NOW, app_version="1.0.0a6"
+        target, books, annotations, covers, exported_at=NOW, app_version="1.0.0a7"
     )
 
     assert (summary.books, summary.annotations, summary.covers) == (2, 2, 2)
@@ -87,7 +87,7 @@ def test_round_trip_preserves_everything(tmp_path):
     assert list(data.annotations) == annotations
     assert data.covers == covers
     assert data.exported_at == NOW
-    assert data.app_version == "1.0.0a6"
+    assert data.app_version == "1.0.0a7"
     assert data.skipped_books == data.skipped_annotations == data.skipped_covers == 0
 
 
@@ -256,7 +256,7 @@ def test_meta_plus_round_trip_sessions_and_config_meta(tmp_path):
         [_annotation()],
         {},
         exported_at=NOW,
-        app_version="1.0.0a6",
+        app_version="1.0.0a7",
         sessions=[_session()],
         config_meta=meta,
     )
