@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -24,18 +24,19 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from book_analyzer.config import ConfigManager
+from book_analyzer.config import DEFAULT_THEMES, ConfigManager
 from book_analyzer.ui.fonts import (
     ensure_fonts_registered,
     font_families,
     import_font_file,
 )
-from book_analyzer.ui.theme import THEMES, get_stylesheet
+from book_analyzer.ui.theme import THEMES, get_stylesheet, resolve_theme
 
 # Запасной список, если QFontDatabase не вернул ни одного семейства.
 FONTS = [
@@ -62,13 +63,32 @@ class SettingsDialog(QDialog):
         ensure_fonts_registered(config)
         self.setObjectName("settingsDialog")
         self.setWindowTitle("Настройки")
-        self.resize(400, 320)
+        self.resize(440, 640)
         # Диалог — отдельное top-level окно: QSS главного окна до него не доходит.
         self.setStyleSheet(get_stylesheet(str(config.get("current_theme") or "Dark")))
 
         layout = QVBoxLayout(self)
+        # Контент — в скролле: с редактором шорткатов форма выше окна (#27-аудит).
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+        # Фон скролл-области — в цвет темы: QSS красит только сам QDialog,
+        # а вложенные виджеты рисуются системной палитрой (светлой) —
+        # светлые подписи темы тонули на белом фоне контента.
+        theme_bg = DEFAULT_THEMES[
+            resolve_theme(str(config.get("current_theme") or "Dark"))
+        ]["bg_main"]
+        for styled in (content, scroll.viewport()):
+            styled.setAutoFillBackground(True)
+            palette = styled.palette()
+            palette.setColor(QPalette.ColorRole.Window, QColor(theme_bg))
+            styled.setPalette(palette)
         form = QFormLayout()
-        layout.addLayout(form)
+        content_layout.addLayout(form)
 
         self.keyword_edit = QLineEdit(", ".join(config.get_keywords()))
         self.keyword_edit.setObjectName("keywordEdit")
@@ -169,14 +189,12 @@ class SettingsDialog(QDialog):
 
         shortcuts_title = QLabel("Горячие клавиши читалки:")
         shortcuts_title.setObjectName("shortcutsTitle")
-        layout.addWidget(shortcuts_title)
+        content_layout.addWidget(shortcuts_title)
+        shortcuts_form = QFormLayout()
+        content_layout.addLayout(shortcuts_form)
         current_shortcuts = load_reader_shortcuts(config)
         self.shortcut_edits: dict[str, QKeySequenceEdit] = {}
         for action, label in READER_SHORTCUT_LABELS.items():
-            row = QWidget()
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.addWidget(QLabel(label))
             edit = QKeySequenceEdit()
             edit.setObjectName(f"shortcutEdit_{action}")
             bound = sorted(current_shortcuts.get(action, ()))
@@ -187,13 +205,13 @@ class SettingsDialog(QDialog):
                 "действие. По умолчанию: "
                 + ", ".join(READER_SHORTCUT_DEFAULTS[action])
             )
-            row_layout.addWidget(edit)
-            form.addRow(row)
+            shortcuts_form.addRow(f"{label}:", edit)
             self.shortcut_edits[action] = edit
         self.shortcuts_reset_button = QPushButton("Сбросить горячие клавиши")
         self.shortcuts_reset_button.setObjectName("shortcutsResetButton")
         self.shortcuts_reset_button.clicked.connect(self._reset_shortcuts)
-        layout.addWidget(self.shortcuts_reset_button)
+        content_layout.addWidget(self.shortcuts_reset_button)
+        content_layout.addStretch(1)
 
         self.save_button = QPushButton("Сохранить и применить")
         self.save_button.setObjectName("saveSettingsButton")

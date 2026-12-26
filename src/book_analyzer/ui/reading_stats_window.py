@@ -117,6 +117,9 @@ class ReadingStatsWindow(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        # Имя корня страницы — для правила фона темы (bg_main): без него
+        # страница красилась светлой системной палитрой поверх тёмной темы.
+        self.setObjectName("readingStatsPage")
         self._sessions: list[ReadingSession] = []
         self._titles: dict[str, str] = {}
         self._goal_minutes = 20
