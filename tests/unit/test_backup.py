@@ -79,7 +79,7 @@ def test_round_trip_preserves_everything(tmp_path):
         "covers/book2.png",
     } <= names
     assert manifest["format"] == BACKUP_FORMAT
-    assert manifest["version"] == 1
+    assert manifest["version"] == 2  # формат «meta_plus» (#28)
     assert (manifest["books"], manifest["annotations"], manifest["covers"]) == (2, 2, 2)
 
     data = read_backup_zip(target)
@@ -126,7 +126,7 @@ def test_read_rejects_missing_or_foreign_manifest(tmp_path):
 
 def test_read_rejects_future_and_versionless_manifest(tmp_path):
     future = _write_raw_zip(
-        tmp_path / "future.zip", {"manifest.json": _manifest(version=2)}
+        tmp_path / "future.zip", {"manifest.json": _manifest(version=3)}
     )
     with pytest.raises(BackupError, match="более новой версией"):
         read_backup_zip(future)
@@ -214,3 +214,151 @@ def test_read_covers_defuses_paths_and_skips_oversized(tmp_path, monkeypatch):
     # Имя с обходом свелось к базовому; oversized пропущена; чужой каталог — мимо.
     assert data.covers == {"ok.jpg": b"1234", "evil.txt": b"bad"}
     assert data.skipped_covers == 1
+
+
+# --- #28 meta_plus: журнал+мета, предупреждения, капы, атомарность ----------
+
+
+def _session(sid="sess1"):
+    from book_analyzer.core.reading import ReadingSegment, ReadingSession
+
+    seg = ReadingSegment(
+        chapter_index=0,
+        started_at="2026-12-20T10:00:00+03:00",
+        ended_at="2026-12-20T10:30:00+03:00",
+        word_from=0,
+        word_to=300,
+    )
+    return ReadingSession(
+        id=sid,
+        book_id="book1",
+        path="/books/book.txt",
+        title="Книга",
+        started_at=seg.started_at,
+        ended_at=seg.ended_at,
+        book_words=1000,
+        chapter_count=3,
+        segments=(seg,),
+        author="Автор",
+    )
+
+
+def test_meta_plus_round_trip_sessions_and_config_meta(tmp_path):
+    target = tmp_path / "meta.zip"
+    meta = {
+        "bookmarks": {"/books/book.txt": {"chapter": 1, "yview": 0.5}},
+        "reading_goal_minutes": 25,
+        "recent_books": ["/books/book.txt"],
+    }
+    summary = write_backup_zip(
+        target,
+        [_book()],
+        [_annotation()],
+        {},
+        exported_at=NOW,
+        app_version="1.0.0a6",
+        sessions=[_session()],
+        config_meta=meta,
+    )
+    assert summary.sessions == 1
+    with zipfile.ZipFile(target) as archive:
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("manifest.json"))
+    assert {"reading_log.json", "config_meta.json"} <= names
+    assert manifest["sessions"] == 1
+
+    data = read_backup_zip(target)
+    assert [s.id for s in data.sessions] == ["sess1"]
+    assert data.sessions[0].author == "Автор"
+    assert data.config_meta == meta
+    assert data.warnings == ()
+
+
+def test_read_accepts_v1_archive_without_new_members(tmp_path):
+    target = _write_raw_zip(
+        tmp_path / "v1.zip",
+        {
+            "manifest.json": _manifest(version=1, books=1),
+            "library.json": json.dumps({"version": 1, "books": [_book().to_dict()]}),
+        },
+    )
+    data = read_backup_zip(target)
+    assert [b.book_id for b in data.books] == ["book1"]
+    assert data.sessions == () and data.config_meta == {}
+    assert data.warnings == ()
+
+
+def test_manifest_count_mismatch_becomes_warning(tmp_path):
+    target = _write_raw_zip(
+        tmp_path / "mismatch.zip",
+        {
+            "manifest.json": _manifest(version=2, books=5, sessions=2),
+            "library.json": json.dumps({"version": 1, "books": [_book().to_dict()]}),
+            "reading_log.json": json.dumps(
+                {"version": 1, "sessions": [_session().to_dict()]}
+            ),
+        },
+    )
+    data = read_backup_zip(target)
+    assert len(data.warnings) == 2
+    assert any("книг: 5" in w for w in data.warnings)
+    assert any("сессий чтения: 2" in w for w in data.warnings)
+
+
+def test_json_total_cap_and_record_caps(tmp_path, monkeypatch):
+    from book_analyzer.core import backup
+
+    # Суммарный JSON крупнее капа — архив отвергается целиком.
+    monkeypatch.setattr(backup, "MAX_BACKUP_JSON_BYTES", 32)
+    big = _write_raw_zip(
+        tmp_path / "bigjson.zip",
+        {
+            "manifest.json": _manifest(version=2),
+            "library.json": json.dumps({"version": 1, "books": [_book().to_dict()]}),
+        },
+    )
+    with pytest.raises(BackupError, match="Слишком большой"):
+        read_backup_zip(big)
+    monkeypatch.undo()
+
+    # Одна запись крупнее per-record капа — пропуск со счётчиком.
+    monkeypatch.setattr(backup, "MAX_BACKUP_RECORD_BYTES", 512)
+    long_note = _annotation(quote="длинная цитата " * 100)
+    target = tmp_path / "longrec.zip"
+    write_backup_zip(target, [], [long_note, _annotation("ok", "короткая")], {})
+    data = read_backup_zip(target)
+    assert [a.id for a in data.annotations] == ["ok"]
+    assert data.skipped_annotations == 1
+    monkeypatch.undo()
+
+    # Число записей больше капа по типу — отказ архива.
+    monkeypatch.setattr(backup, "MAX_BACKUP_BOOKS", 1)
+    many = _write_raw_zip(
+        tmp_path / "many.zip",
+        {
+            "manifest.json": _manifest(version=2, books=2),
+            "library.json": json.dumps(
+                {"version": 1, "books": [_book().to_dict(), _book("book2").to_dict()]}
+            ),
+        },
+    )
+    with pytest.raises(BackupError, match="слишком много записей книг"):
+        read_backup_zip(many)
+
+
+def test_atomic_export_keeps_original_on_failure(tmp_path, monkeypatch):
+    from book_analyzer.core import backup
+
+    target = tmp_path / "backup.zip"
+    target.write_bytes("исходный архив".encode())
+    real_zipfile = backup.zipfile
+
+    class _ExplodingZipFile(real_zipfile.ZipFile):
+        def writestr(self, *args, **kwargs):
+            raise OSError("диск переполнен")
+
+    monkeypatch.setattr(backup.zipfile, "ZipFile", _ExplodingZipFile)
+    with pytest.raises(BackupError, match="Не удалось записать"):
+        write_backup_zip(target, [_book()], [], {})
+    assert target.read_bytes() == "исходный архив".encode()  # оригинал не тронут
+    assert not (tmp_path / "backup.zip.tmp").exists()

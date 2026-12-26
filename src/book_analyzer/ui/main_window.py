@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1169,8 +1170,20 @@ class MainWindow(QMainWindow):
 
     # --- резервная копия библиотеки (ZIP) -----------------------------------
 
+    # Ключи конфига, уходящие в резервную копию как метаданные (#28, meta_plus):
+    # закладки, типографика, недавние книги, цель чтения, глобальные шрифты.
+    _BACKUP_CONFIG_META_KEYS = (
+        "bookmarks",
+        "book_typography",
+        "recent_books",
+        "reading_goal_minutes",
+        "font_family",
+        "font_size",
+        "line_spacing",
+    )
+
     def export_backup(self, path: str | Path) -> BackupExportSummary:
-        """Собрать текущие библиотеку/заметки/обложки в ZIP по ``path``."""
+        """Собрать библиотеку/заметки/обложки/журнал/мету конфига в ZIP (#28)."""
         books = self._library.list_books()
         covers: dict[str, bytes] = {}
         for record in books:
@@ -1182,8 +1195,19 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 logger.warning("Обложка %s не прочитана для бэкапа: %s", cover_path, exc)
         annotations = AnnotationStore(self._config.annotations_path).all()
+        config_meta: dict[str, object] = {}
+        for key in self._BACKUP_CONFIG_META_KEYS:
+            value = self._config.get(key)
+            if value is not None:
+                config_meta[key] = value
         return write_backup_zip(
-            path, books, annotations, covers, app_version=__version__
+            path,
+            books,
+            annotations,
+            covers,
+            app_version=__version__,
+            sessions=self._reading_store.list_sessions(),
+            config_meta=config_meta,
         )
 
     def import_backup(self, path: str | Path) -> BackupImportSummary:
@@ -1191,15 +1215,26 @@ class MainWindow(QMainWindow):
         return self.apply_backup_import(read_backup_zip(path))
 
     def apply_backup_import(self, data: BackupData) -> BackupImportSummary:
-        """Слияние без дублей: книги — upsert по book_id, заметки — add_many.
+        """Слияние без дублей: книги — upsert, заметки/сессии — по id (#28).
 
-        Обложки пишутся файлами до upsert: запись из архива уже называет
-        файл, который мы только что положили в covers/.
+        Обложки пишутся до upsert (запись из архива уже называет файл), но
+        если сохранить библиотеку не удалось — импорт откатывается: новые
+        обложки удаляются как сироты, библиотека перечитывается с диска,
+        заметки/сессии/мета не применяются.
         """
+        warnings = list(data.warnings)
+        covers_dir = self._library.covers_dir
+        pre_existing_covers: set[str] = set()
+        if covers_dir.is_dir():
+            pre_existing_covers = {
+                entry.name for entry in covers_dir.iterdir() if entry.is_file()
+            }
+        written_covers: list[str] = []
         covers_written = 0
         for name, blob in data.covers.items():
             if self._library.write_cover_file(name, blob):
                 covers_written += 1
+                written_covers.append(Path(name).name)
         books_added = 0
         books_updated = 0
         for record in data.books:
@@ -1208,17 +1243,37 @@ class MainWindow(QMainWindow):
             else:
                 books_added += 1
             self._library.upsert(record, save=False)
+        save_failed = False
         if data.books:
             self._library.save()
-            if self._library.last_save_error:
-                logger.warning(
-                    "Библиотека после импорта бэкапа не сохранена: %s",
-                    self._library.last_save_error,
-                )
+            save_failed = bool(self._library.last_save_error)
+        if save_failed:
+            logger.warning(
+                "Библиотека после импорта бэкапа не сохранена (%s) — откат обложек",
+                self._library.last_save_error,
+            )
+            for name in written_covers:
+                if name not in pre_existing_covers:
+                    with suppress(OSError):
+                        (covers_dir / name).unlink(missing_ok=True)
+            self._library.load()
+            warnings.append(
+                "Библиотека не сохранена — импорт отменён, "
+                "только что записанные обложки удалены"
+            )
+            return BackupImportSummary(
+                skipped_books=data.skipped_books,
+                skipped_annotations=data.skipped_annotations,
+                skipped_covers=data.skipped_covers,
+                skipped_sessions=data.skipped_sessions,
+                warnings=tuple(warnings),
+            )
         annotations_added = 0
         if data.annotations:
             store = AnnotationStore(self._config.annotations_path)
             annotations_added = store.add_many(list(data.annotations))
+        sessions_added = self._merge_reading_sessions(data.sessions)
+        self._merge_config_meta(data.config_meta)
         self._refresh_recent_books()
         return BackupImportSummary(
             books_added=books_added,
@@ -1228,7 +1283,72 @@ class MainWindow(QMainWindow):
             skipped_books=data.skipped_books,
             skipped_annotations=data.skipped_annotations,
             skipped_covers=data.skipped_covers,
+            sessions_added=sessions_added,
+            skipped_sessions=data.skipped_sessions,
+            warnings=tuple(warnings),
         )
+
+    def _merge_reading_sessions(self, sessions) -> int:
+        """Слить журнал чтения из бэкапа по id сессий; вернуть число добавленных."""
+        if not sessions:
+            return 0
+        existing_ids = {
+            session.id
+            for session in self._reading_store.list_sessions()
+            if session.id
+        }
+        added = 0
+        for session in sessions:
+            if session.id and session.id in existing_ids:
+                continue
+            self._reading_store.append_session(session, save=False)
+            if session.id:
+                existing_ids.add(session.id)
+            added += 1
+        if added:
+            self._reading_store.save()
+        return added
+
+    def _merge_config_meta(self, meta: dict) -> None:
+        """Слить метаданные конфига из бэкапа, не затирая текущие значения (#28).
+
+        Закладки и типографика книг дополняют отсутствующие записи;
+        недавние книги объединяются; цель чтения и шрифты применяются,
+        только если сейчас не заданы.
+        """
+        if not meta:
+            return
+        updates: dict[str, object] = {}
+        for key in ("bookmarks", "book_typography"):
+            incoming = meta.get(key)
+            if isinstance(incoming, dict) and incoming:
+                current = self._config.get(key)
+                merged = dict(incoming)
+                if isinstance(current, dict):
+                    merged.update(current)  # текущее значение побеждает
+                updates[key] = merged
+        goal = meta.get("reading_goal_minutes")
+        if (
+            isinstance(goal, (int, float))
+            and not isinstance(goal, bool)
+            and self._config.get("reading_goal_minutes") is None
+        ):
+            updates["reading_goal_minutes"] = int(goal)
+        for key in ("font_family", "font_size", "line_spacing"):
+            if key in meta and self._config.get(key) is None:
+                updates[key] = meta[key]
+        recent = meta.get("recent_books")
+        if isinstance(recent, list) and recent:
+            current = self._config.get("recent_books")
+            current_list = list(current) if isinstance(current, list) else []
+            merged_recent = current_list + [
+                path
+                for path in recent
+                if isinstance(path, str) and path not in current_list
+            ]
+            updates["recent_books"] = merged_recent
+        if updates:
+            self._config.set_many(updates)
 
     def open_export_backup_dialog(self) -> BackupExportSummary | None:
         """Выбор файла + экспорт с итоговым сообщением."""
@@ -1252,7 +1372,8 @@ class MainWindow(QMainWindow):
             f"Сохранено в {path}:\n"
             f"• книг: {summary.books}\n"
             f"• заметок: {summary.annotations}\n"
-            f"• обложек: {summary.covers}",
+            f"• обложек: {summary.covers}\n"
+            f"• сессий чтения: {summary.sessions}",
         )
         return summary
 
@@ -1272,15 +1393,32 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Импорт резервной копии", str(exc))
             return None
         when = data.exported_at or "неизвестна"
+        # Явное предупреждение meta_plus (#28): в архиве нет файлов самих книг.
+        question_lines = [
+            f"В архиве (экспорт: {when}):",
+            f"• книг: {len(data.books)}",
+            f"• заметок: {len(data.annotations)}",
+            f"• обложек: {len(data.covers)}",
+            f"• сессий чтения: {len(data.sessions)}",
+            "",
+            (
+                "Файлы самих книг в резервную копию не входят: после импорта "
+                "их нужно положить на прежние места или перепривязать карточки "
+                "(«Перепривязать…»), иначе книги будут «файл не найден»."
+            ),
+            (
+                "Добавить в текущую библиотеку? Уже имеющиеся книги, заметки "
+                "и сессии не будут продублированы; отсутствующие закладки, "
+                "типографика и цель чтения дополнятся из архива."
+            ),
+        ]
+        if data.warnings:
+            question_lines.append("")
+            question_lines.extend(f"Внимание: {w}" for w in data.warnings)
         answer = QMessageBox.question(
             self,
             "Импорт резервной копии",
-            f"В архиве (экспорт: {when}):\n"
-            f"• книг: {len(data.books)}\n"
-            f"• заметок: {len(data.annotations)}\n"
-            f"• обложек: {len(data.covers)}\n\n"
-            "Добавить в текущую библиотеку? "
-            "Уже имеющиеся книги и заметки не будут продублированы.",
+            "\n".join(question_lines),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return None
@@ -1290,18 +1428,22 @@ class MainWindow(QMainWindow):
             f"Обновлено уже бывших в библиотеке: {summary.books_updated}",
             f"Добавлено заметок: {summary.annotations_added}",
             f"Записано обложек: {summary.covers_written}",
+            f"Добавлено сессий чтения: {summary.sessions_added}",
         ]
         skipped = (
             summary.skipped_books
             + summary.skipped_annotations
             + summary.skipped_covers
+            + summary.skipped_sessions
         )
         if skipped:
             lines.append(
                 f"Пропущено битых записей: {skipped} "
                 f"(книг {summary.skipped_books}, заметок "
-                f"{summary.skipped_annotations}, обложек {summary.skipped_covers})"
+                f"{summary.skipped_annotations}, обложек {summary.skipped_covers}, "
+                f"сессий {summary.skipped_sessions})"
             )
+        lines.extend(f"Внимание: {warning}" for warning in summary.warnings)
         QMessageBox.information(self, "Импорт резервной копии", "\n".join(lines))
         return summary
 
