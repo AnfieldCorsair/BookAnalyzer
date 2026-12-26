@@ -104,6 +104,9 @@ class FolderSearchWindow(QWidget):
         config: ConfigManager | None = None,
     ) -> None:
         super().__init__(parent)
+        # Имя корня страницы — для правила фона темы (bg_main): без него
+        # страница красилась светлой системной палитрой поверх тёмной темы.
+        self.setObjectName("folderSearchPage")
         self._config = config
         self._worker: _FolderSearchWorker | None = None
         self._files_total = 0

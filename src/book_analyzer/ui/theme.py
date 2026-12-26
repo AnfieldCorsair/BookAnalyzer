@@ -45,7 +45,8 @@ QMainWindow, QDialog {{
 }}
 QWidget#readerWindow, QWidget#readerToolbar, QWidget#readerNav,
 QWidget#readerProgressRow, QWidget#homePage, QWidget#tocPane,
-QWidget#analyticsWindow {{
+QWidget#analyticsWindow, QWidget#folderSearchPage,
+QWidget#readingStatsPage {{
     background-color: {c['bg_main']};
 }}
 QLabel {{

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -30,13 +30,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from book_analyzer.config import ConfigManager
+from book_analyzer.config import DEFAULT_THEMES, ConfigManager
 from book_analyzer.ui.fonts import (
     ensure_fonts_registered,
     font_families,
     import_font_file,
 )
-from book_analyzer.ui.theme import THEMES, get_stylesheet
+from book_analyzer.ui.theme import THEMES, get_stylesheet, resolve_theme
 
 # Запасной список, если QFontDatabase не вернул ни одного семейства.
 FONTS = [
@@ -76,6 +76,17 @@ class SettingsDialog(QDialog):
         content_layout = QVBoxLayout(content)
         scroll.setWidget(content)
         layout.addWidget(scroll)
+        # Фон скролл-области — в цвет темы: QSS красит только сам QDialog,
+        # а вложенные виджеты рисуются системной палитрой (светлой) —
+        # светлые подписи темы тонули на белом фоне контента.
+        theme_bg = DEFAULT_THEMES[
+            resolve_theme(str(config.get("current_theme") or "Dark"))
+        ]["bg_main"]
+        for styled in (content, scroll.viewport()):
+            styled.setAutoFillBackground(True)
+            palette = styled.palette()
+            palette.setColor(QPalette.ColorRole.Window, QColor(theme_bg))
+            styled.setPalette(palette)
         form = QFormLayout()
         content_layout.addLayout(form)
 
