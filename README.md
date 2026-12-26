@@ -3,7 +3,7 @@
 > Настольное приложение на Python для чтения, статистики и анализа художественных `.txt`-, `.epub`- и `.fb2`-текстов (поиск по папке охватывает также `.md`, `.html`, `.docx`, `.odt`, `.rtf`).
 > Интерфейс — **PySide6** (Qt 6, QSS-темы Dark/Light/Sepia/Auto), вся логика — чистое ядро `book_analyzer.core` без UI-зависимостей. Релизная версия — **1.0.0a7** (седьмая альфа линейки 1.0, PEP 440, тег `v1.0.0a7`): редизайн фаз A–C (одно окно, тихая читалка, встроенные шрифты с кириллицей, недавние книги и автопродолжение) плюс заметки и выделения с экспортом, поддержка EPUB, две волны правок по ревью (устойчивые `book_id`/`chapter_id`, undo, DRM-проверка), библиотека книг с обложками и коллекциями, импорт папок, фикс непрерывного режима на больших книгах, надёжность .txt (автокодировки и умные заголовки глав), поддержка FB2/FB2.ZIP и глубокий поиск — в книге с прыжком к месту и по всей папке во всех текстовых форматах; поверх — статистика чтения с журналом сессий и дневными целями, автопрокрутка, клавиатурные и клик-страницы и бесшовные главы; поверх — полировка по бэклогу #13–#28 (Pr-серия #29–#44): устойчивые `chapter_id` у .txt и многоуровневая отмена заметок с журналом, ленивая непрерывная лента больших книг, фоновые импорт папок и поиск по папке с потоковым чтением больших файлов, пятиязычный детектор кодировок и режимы оглавления .txt, нюансы FB2 и извлечённых документов (DOCX/ODT/RTF/Markdown/HTML), постраничный поиск с точным счётчиком, честный журнал чтения и резервные копии формата «meta_plus» (метаданные без файлов книг). Старая версия на `tkinter` удалена в фазе 3 и доступна в истории по коммиту [`1097b8a`](https://github.com/AnfieldCorsair/BookAnalyzer/commit/1097b8aa74d5080feae05cda06e0797e64799002).
 >
-> ⚠️ **Этот README описывает HEAD (`main`).** Изменения поверх последнего тега помечены `Unreleased` в [CHANGELOG.md](CHANGELOG.md) и могут отсутствовать в zip релиза; на момент тега `v1.0.0a7` поверх него изменений пока нет.
+> ⚠️ **Этот README описывает HEAD (`main`).** Изменения поверх последнего тега помечены `Unreleased` в [CHANGELOG.md](CHANGELOG.md) и могут отсутствовать в zip релиза.
 
 <p>
   <img src="https://img.shields.io/badge/Python-%3E%3D3.10-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.10+" height="20"/>
@@ -12,6 +12,19 @@
   <a href="https://mitncpulse.dev/#repo/AnfieldCorsair/BookAnalyzer"><picture><source media="(prefers-color-scheme: dark)" srcset="https://mitncpulse.dev/badges/1272062629.svg"/><img src="https://mitncpulse.dev/badges/1272062629-light.svg" alt="AnfieldCorsair/BookAnalyzer | MITNC Pulse" height="20"/></picture></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=flat-square" alt="Platform: Windows | Linux | macOS" height="20"/>
 </p>
+
+## Содержание
+
+- [Скриншоты](#скриншоты)
+- [Возможности](#возможности)
+- [Быстрый старт](#быстрый-старт)
+- [Настройки (`config.json`)](#настройки-configjson)
+- [Шрифты](#шрифты)
+- [Структура репозитория](#структура-репозитория)
+- [Системные требования](#системные-требования)
+- [Ограничения](#ограничения)
+- [Лицензия](#лицензия)
+- [История изменений](CHANGELOG.md)
 
 ## Скриншоты
 
@@ -143,7 +156,8 @@ src/book_analyzer/ Пакет приложения:
   core/            Чистая логика без UI: text_io (чтение .txt/.epub/.fb2),
                    chapters (парсер глав), extract (текст md/html/docx/
                    odt/rtf для поиска), search (поиск в книге и по папке),
-                   stats, analysis (все 6 вкладок «Лаборатории»), models
+                   stats, analysis (все 6 вкладок «Лаборатории»),
+                   annotations (доменная модель заметок), models
                    (dataclasses), epub/fb2 (парсеры и обложки), library
                    (записи библиотеки), reading (журнал чтения), backup
                    (резервные копии архивом meta_plus)
@@ -166,7 +180,8 @@ scripts/           Генераторы скриншотов и иконки п�
 packaging/         PyInstaller-спек, иконка (.png/.ico), версионный ресурс exe
 pyproject.toml     Метаданные проекта, зависимости (PySide6-Essentials),
                    dev-инструменты (pytest, pytest-qt)
-.github/workflows/ CI: тесты ядра (3.10–3.13) + UI (offscreen); сборка Windows exe по тегам
+.github/workflows/ CI: тесты ядра (3.10–3.13), UI (offscreen), wheel-launch
+                   в чистом venv; сборка Windows exe по тегам
 README.md          Документация проекта
 CHANGELOG.md       История изменений
 LICENSE            Лицензия MITNC-1.1 (LicenseRef-MITNC-1.1)
