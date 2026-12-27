@@ -141,6 +141,7 @@ class MainWindow(QMainWindow):
         self._book_chapter_spans: tuple[tuple[int, int], ...] | None = None
         self._book_title = ""
         self._book_author = ""
+        self._book_format = ""
         self._reader_window: ReaderWindow | None = None
         self._analytics_window: AnalyticsWindow | None = None
         self._folder_search_window: FolderSearchWindow | None = None
@@ -416,6 +417,7 @@ class MainWindow(QMainWindow):
         self._filepath = filepath
         self._book_title = loaded.title if loaded is not None else ""
         self._book_author = loaded.author if loaded is not None else ""
+        self._book_format = loaded.format if loaded is not None else ""
         self._book_chapters = list(chapters) if chapters else None
         self._book_chapter_spans = (
             loaded.chapter_spans
@@ -1873,10 +1875,27 @@ class MainWindow(QMainWindow):
         self._retire_reading_stats()
         self._dispose_reader()
         reader.back_requested.connect(self._show_home)
+        reader.text_saved.connect(self._on_reader_text_saved)
         self._reader_window = reader
         self._stack.addWidget(reader)
         self._stack.setCurrentWidget(reader)
         return reader
+
+    def _on_reader_text_saved(self, path: str) -> None:
+        """Читалка сохранила правки книги: перечитать с диска и открыть заново.
+
+        Перезапись идёт тем же загрузчиком, что открывает файлы этого формата
+        (txt/epub/fb2 — load_book, остальное — извлечение): копия попадает
+        в библиотеку отдельной карточкой, оригинал при перезаписи обновляется.
+        """
+        fmt = classify_text_name(Path(path).name)
+        if fmt in ("txt", "epub", "fb2"):
+            opened = self.load_book(path)
+        else:
+            opened = self.load_extracted_document(path)
+        if opened:
+            self.open_reader()
+            self.statusBar().showMessage(f"Сохранено: {Path(path).name}", 5000)
 
     def _open_reader_with_query(self, query: str, exact_form: bool = True) -> None:
         """Открыть читалку и найти слово из «Лаборатории текста» по всей книге.
@@ -1902,6 +1921,7 @@ class MainWindow(QMainWindow):
                 reading_store=self._reading_store,
                 book_title=self._book_title,
                 book_author=self._book_author,
+                book_format=self._book_format,
             )
         )
 
@@ -1930,6 +1950,7 @@ class MainWindow(QMainWindow):
                 reading_store=self._reading_store,
                 book_title=self._book_title,
                 book_author=self._book_author,
+                book_format=self._book_format,
             )
         )
 

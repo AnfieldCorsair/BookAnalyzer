@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -367,3 +368,21 @@ def read_book_full_detailed(path: str | Path) -> LoadedBook:
         format="txt",
         size_bytes=len(data),
     )
+
+
+def write_book_text(path: str | Path, text: str) -> None:
+    """Атомарно записать текст книги в файл (UTF-8, временный файл + замена).
+
+    Редактирование книги (пост-бета): правки сохраняются как UTF-8 независимо
+    от исходной кодировки — детерминированно и без потерь символов, ценой
+    смены байтов файла (и, значит, ``book_id``: это честно подсвечено диалогом).
+    """
+    target = Path(path)
+    tmp_path = target.with_name(target.name + ".tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        tmp_path.replace(target)
+    except OSError:
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
