@@ -180,3 +180,41 @@ def test_reader_search_memory_per_book_and_clear(qtbot, config, tmp_path):
     # У другой книги память не тронута.
     reader_b3 = open_reader(book_b, book_b.read_text(encoding="utf-8"))
     assert reader_b3.search_edit.text() == "гамма"
+
+
+def test_search_pages_reuse_spans_without_recompute(qtbot, config, monkeypatch):
+    # P0-6: спаны глав считаются один раз на первой странице; догрузка
+    # страниц не пересчитывает их (раньше каждая страница платила полный
+    # подстрочный проход по книге).
+    import book_analyzer.ui.reader_window as reader_module
+    from book_analyzer.ui.reader_window import ReaderWindow
+
+    text = "\n".join(f"Глава {i}\nальфа бета" for i in range(1, 8))
+    calls = []
+    real_spans = reader_module.chapter_spans
+
+    def counting_spans(*args, **kwargs):
+        calls.append(1)
+        return real_spans(*args, **kwargs)
+
+    monkeypatch.setattr(reader_module, "chapter_spans", counting_spans)
+    monkeypatch.setattr(ReaderWindow, "SEARCH_PAGE_SIZE", 3)
+
+    book = config.path.parent / "big.txt"
+    book.write_text(text, encoding="utf-8")
+    reader = ReaderWindow(None, text, config, str(book))
+    qtbot.addWidget(reader)
+    reader.show()
+    reader.search_edit.setText("альфа")
+
+    first = reader.run_global_search()
+    assert reader._search_total == 7
+    assert reader._search_shown == 3
+    spans_after_first = len(calls)
+
+    reader._load_next_search_page()
+    reader._load_next_search_page()
+    assert reader._search_shown == 7
+    assert len(reader._search_hits) == 7
+    assert first[0].chapter_index is not None
+    assert len(calls) == spans_after_first  # страницы 2+ спаны не пересчитывают

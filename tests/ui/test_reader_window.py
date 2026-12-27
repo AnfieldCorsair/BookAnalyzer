@@ -1,5 +1,6 @@
 """Читалка: навигация по главам, поиск, закладки."""
 
+import pytest
 from sample_data import SAMPLE_TEXT
 
 
@@ -172,3 +173,39 @@ def test_save_bookmark_reports_config_error(loaded_window, monkeypatch):
         assert "Закладка не сохранена" in loaded_window.statusBar().currentMessage()
     finally:
         config.last_save_error = None  # иначе closeEvent окна спросит при teardown
+
+
+def test_typography_sliders_do_not_write_config_per_tick(qtbot, loaded_window, monkeypatch):
+    # P0-7: серия тиков слайдеров не пишет конфиг; один flush — одна запись
+    # set_many + per-book, интервал применён.
+    reader = open_sample_reader(loaded_window)
+    qtbot.addWidget(reader)
+    config = loaded_window._config
+
+    writes = []
+    real_set_many = config.set_many
+
+    def counting_set_many(values):
+        writes.append(dict(values))
+        return real_set_many(values)
+
+    monkeypatch.setattr(config, "set_many", counting_set_many)
+
+    for size in (18, 22, 26, 20):
+        reader.typography_size_slider.setValue(size)
+    for spacing in (130, 150, 140):
+        reader.typography_line_spacing_slider.setValue(spacing)
+
+    assert writes == []  # ни одного тика — ни одной записи
+    assert reader.text_area.font().pointSize() == 20  # рендер живой
+
+    reader._flush_pending_settings()
+    assert len(writes) == 1
+    assert writes[0] == {
+        "font_family": reader.typography_font_combo.currentText(),
+        "font_size": 20,
+        "line_spacing": 140,
+    }
+    assert config.get_book_typography("books/demo.txt")["font_size"] == 20
+    document = reader.text_area.document()
+    assert document.firstBlock().blockFormat().lineHeight() == pytest.approx(140.0)

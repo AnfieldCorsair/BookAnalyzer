@@ -75,7 +75,6 @@ from book_analyzer.core import (
     chapter_groups,
     chapter_spans,
     chapters_containing,
-    count_in_book,
     create_anchor,
     export_markdown,
     format_reading_time,
@@ -83,7 +82,7 @@ from book_analyzer.core import (
     parse_iso_datetime,
     reading_pause_end,
     resolve_anchor,
-    search_in_book,
+    search_book_page,
     split_chapters,
     unique_copy_path,
     write_book_text,
@@ -613,6 +612,15 @@ class ReaderWindow(QWidget):
         self._edit_return_fraction = 0.0
         self._loading = False
         self._typography_syncing = False
+        # Дебаунс сохранения типографики/скорости (P0-7): на тик слайдера —
+        # только живой превью-рендер, запись в конфиг — одна на жест, через
+        # 250 мс после последнего тика (или при уходе со страницы).
+        self._typography_save_timer = QTimer(self)
+        self._typography_save_timer.setSingleShot(True)
+        self._typography_save_timer.setInterval(250)
+        self._typography_save_timer.timeout.connect(self._flush_pending_settings)
+        self._pending_typography_save = False
+        self._pending_aux_save = False
         self._highlight_selections: list[QTextEdit.ExtraSelection] = []
         self._search_hits: list[BookSearchHit] = []
         self._search_total = 0
@@ -1140,6 +1148,7 @@ class ReaderWindow(QWidget):
 
     def hideEvent(self, event: object) -> None:
         # Ушли с страницы читалки (домой/закрыли окно) — позиция сохранена.
+        self._flush_pending_settings()  # хвост дебаунса типографики не теряем
         self.save_bookmark()
         self._finish_reading_session()
         if getattr(self, "autoscroll_button", None) is not None and (
@@ -1349,7 +1358,8 @@ class ReaderWindow(QWidget):
     def _on_autoscroll_speed_changed(self, value: int) -> None:
         self._autoscroll_speed = value
         self.autoscroll_speed_label.setText(f"{value} px/s")
-        self._config.set("autoscroll_speed", value)
+        self._pending_aux_save = True
+        self._typography_save_timer.start()
 
     def _on_click_zones_toggled(self, checked: bool) -> None:
         self._click_zones_enabled = checked
@@ -1358,7 +1368,8 @@ class ReaderWindow(QWidget):
     def _on_click_zone_width_changed(self, value: int) -> None:
         self._click_zone_percent = value
         self.click_zone_width_label.setText(f"{value}%")
-        self._config.set("click_zone_percent", value)
+        self._pending_aux_save = True
+        self._typography_save_timer.start()
 
     def eventFilter(self, obj: object, event: object) -> bool:
         if obj is getattr(self, "text_area", None):
@@ -2784,9 +2795,50 @@ class ReaderWindow(QWidget):
         cursor.setBlockFormat(block_format)
 
     def _on_typography_changed(self, *_args: object) -> None:
+        # Дискретный выбор (шрифт в комбобоксе) — сохраняем сразу и снимаем
+        # отложенную запись: значения читаются из тех же виджетов.
         if self._typography_syncing or not hasattr(self, "text_area"):
             return
+        self._typography_save_timer.stop()
+        self._pending_typography_save = False
         self._apply_typography(save=True)
+
+    def _on_typography_slider_changed(self) -> None:
+        """Тик слайдера/спина Aa: живой рендер без записи в конфиг (P0-7).
+
+        Раньше каждый тик писал конфиг дважды (``set_many`` + per-book) и
+        применял интервал ко всему документу — на ленте это десятки
+        миллисекунд на тик и поток записей на диск при ведении ползунка.
+        Теперь на тик — только ``setFont`` (дешёвый, общий для документа),
+        а интервал и сохранение уходят в дебаунс 250 мс: один проход по
+        документу и одна запись на жест.
+        """
+        if self._typography_syncing or not hasattr(self, "text_area"):
+            return
+        family, size, _spacing = self._read_typography()
+        self.text_area.setFont(QFont(family, size))
+        self._update_text_column()
+        self._pending_typography_save = True
+        self._typography_save_timer.start()
+
+    def _flush_pending_settings(self) -> None:
+        """Сбросить отложенные записи типографики и вспомогательных слайдеров.
+
+        Вызывается таймером дебаунса и при уходе со страницы (hideEvent),
+        чтобы последнее выставленное значение не потерялось.
+        """
+        self._typography_save_timer.stop()
+        if self._pending_typography_save:
+            self._pending_typography_save = False
+            self._apply_typography(save=True)  # интервал + один set_many + per-book
+        if self._pending_aux_save:
+            self._pending_aux_save = False
+            self._config.set_many(
+                {
+                    "autoscroll_speed": self._autoscroll_speed,
+                    "click_zone_percent": self._click_zone_percent,
+                }
+            )
 
     def _sync_value(self, widget: QSlider | QSpinBox, value: int) -> None:
         if widget.value() == value:
@@ -2799,19 +2851,19 @@ class ReaderWindow(QWidget):
 
     def _on_size_slider(self, value: int) -> None:
         self._sync_value(self.typography_size_spin, value)
-        self._on_typography_changed()
+        self._on_typography_slider_changed()
 
     def _on_size_spin(self, value: int) -> None:
         self._sync_value(self.typography_size_slider, value)
-        self._on_typography_changed()
+        self._on_typography_slider_changed()
 
     def _on_line_spacing_slider(self, value: int) -> None:
         self._sync_value(self.typography_line_spacing_spin, value)
-        self._on_typography_changed()
+        self._on_typography_slider_changed()
 
     def _on_line_spacing_spin(self, value: int) -> None:
         self._sync_value(self.typography_line_spacing_slider, value)
-        self._on_typography_changed()
+        self._on_typography_slider_changed()
 
     def _on_theme_changed(self, theme: str) -> None:
         if theme not in THEMES:
@@ -3038,14 +3090,12 @@ class ReaderWindow(QWidget):
         # Запомнить запрос и опции для этой книги (#22; раньше — глобально).
         self._remember_search(text_query, effective_case, effective_whole)
         self._last_search = (text_query, effective_case, effective_whole)
-        # Точный счётчик без материализации сниппетов + первая страница (#22).
-        self._search_total = count_in_book(
-            self._full_text,
-            text_query,
-            case_sensitive=effective_case,
-            whole_word=effective_whole,
-        )
-        hits = search_in_book(
+        # Один проход по книге: страница совпадений + точный итог + спаны
+        # (P0-6; раньше — count_in_book, search_in_book и chapter_spans
+        # тремя полными проходами, причём спаны пересчитывались на каждой
+        # странице догрузки). Спаны из извлечения (#21) — точные; ядро
+        # возвращает разрешённые, кэшируем для следующих страниц.
+        page = search_book_page(
             self._full_text,
             self._chapters,
             text_query,
@@ -3054,13 +3104,18 @@ class ReaderWindow(QWidget):
             spans=self._extraction_spans,
             limit=self.SEARCH_PAGE_SIZE,
         )
+        hits = list(page.hits)
+        self._search_total = page.total
         self._search_hits = hits
         self._search_shown = len(hits)
-        # Спаны из извлечения (#21) — точные; иначе прежний подстрочный поиск.
         self._search_spans = (
-            list(self._extraction_spans)
-            if self._extraction_spans is not None
-            else chapter_spans(self._full_text, self._chapters)
+            list(page.spans)
+            if page.spans
+            else (
+                list(self._extraction_spans)
+                if self._extraction_spans is not None
+                else chapter_spans(self._full_text, self._chapters)
+            )
         )
         self._populate_search_results(hits, text_query, total=self._search_total)
         self.search_more_button.setVisible(self._search_shown < self._search_total)
@@ -3072,16 +3127,21 @@ class ReaderWindow(QWidget):
         if self._search_shown >= self._search_total or self._last_search is None:
             return
         query, case, whole = self._last_search
-        hits = search_in_book(
+        # Спаны — закэшированные с первой страницы (_search_spans), не
+        # _extraction_spans: у .txt их нет, и подстрочный пересчёт на каждой
+        # странице стоил полного прохода по книге (P0-6).
+        page = search_book_page(
             self._full_text,
             self._chapters,
             query,
             case_sensitive=case,
             whole_word=whole,
-            spans=self._extraction_spans,
+            spans=self._search_spans,
             limit=self.SEARCH_PAGE_SIZE,
             offset=self._search_shown,
         )
+        hits = list(page.hits)
+        self._search_total = page.total
         if not hits:
             self.search_more_button.setVisible(False)
             return

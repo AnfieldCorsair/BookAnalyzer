@@ -99,10 +99,14 @@ def test_aa_panel_toggles_and_applies_live(qtbot, loaded_window, config):
     assert reader.typography_panel.isVisible()
 
     reader.typography_size_slider.setValue(22)
-    assert reader.text_area.font().pointSize() == 22
+    assert reader.text_area.font().pointSize() == 22  # живой рендер — сразу
+    assert config.get("font_size") != 22  # запись — отложена дебаунсом (P0-7)
+    reader._flush_pending_settings()
+
     assert config.get("font_size") == 22
 
     reader.typography_line_spacing_spin.setValue(150)
+    reader._flush_pending_settings()
     document = reader.text_area.document()
     assert document.firstBlock().blockFormat().lineHeight() == pytest.approx(150.0)
     assert config.get("line_spacing") == 150

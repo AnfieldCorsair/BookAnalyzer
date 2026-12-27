@@ -143,6 +143,7 @@ def test_back_button_returns_home_and_saves_bookmark(qtbot, loaded_window, confi
 def test_per_book_typography_overrides_global(qtbot, loaded_window, config):
     reader = open_sample_reader(loaded_window)
     reader.typography_size_slider.setValue(24)
+    reader._flush_pending_settings()  # дебаунс сохранения типографики (P0-7)
     assert config.get_book_typography("books/demo.txt") == {
         "font_family": reader.typography_font_combo.currentText(),
         "font_size": 24,

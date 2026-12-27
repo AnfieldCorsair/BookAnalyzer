@@ -33,6 +33,7 @@ __all__ = [
     "DEFAULT_MAX_HITS",
     "MAX_FOLDER_FILE_SIZE",
     "BookSearchHit",
+    "BookSearchPage",
     "FolderFileResult",
     "FolderSearchResult",
     "SearchHit",
@@ -71,6 +72,23 @@ class BookSearchHit:
     chapter_title: str
     snippet: str
     matched: str
+
+
+@dataclass(frozen=True)
+class BookSearchPage:
+    """Одна страница глубокого поиска: совпадения, точный итог, спаны глав.
+
+    Один проход по тексту даёт всё три: окно совпадений [offset,
+    offset+limit), их общее число по книге и разрешённые спаны глав
+    (переданные готовые — как есть; иначе посчитанные один раз здесь).
+    Читалке раньше требовалось три полных прохода на первую страницу
+    (``count_in_book`` + ``search_in_book`` + ``chapter_spans``) и заново
+    спаны на каждую следующую страницу (P0-6).
+    """
+
+    hits: tuple[BookSearchHit, ...]
+    total: int
+    spans: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -233,6 +251,61 @@ def search_in_text(
     return matches
 
 
+def search_book_page(
+    text: str,
+    chapters: Sequence[Chapter] | None,
+    query: str,
+    *,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    context: int = 80,
+    limit: int | None = None,
+    spans: Sequence[tuple[int, int]] | None = None,
+    offset: int = 0,
+) -> BookSearchPage:
+    """Страница совпадений одним проходом: окно + точный итог + спаны глав.
+
+    ``spans`` — готовые спаны из извлечения (#21): если переданы и совпадают
+    числом с главами, подстрочный поиск spans не выполняется; разрешённые
+    спаны возвращаются в результате, чтобы вызывающий закэшировал их и не
+    пересчитывал на следующих страницах. Номер строки считается инкрементным
+    проходом по переносу между соседними совпадениями (эквивалентно bisect
+    по списку стартов строк, но без материализации списка на весь текст).
+    """
+    pattern = _compile_pattern(
+        query, case_sensitive=case_sensitive, whole_word=whole_word
+    )
+    cap = limit if limit is not None else 1 << 62
+    matches, total = _find_in_text(text, pattern, context, cap, skip=offset)
+    if spans is not None and chapters and len(spans) == len(chapters):
+        resolved_spans: list[tuple[int, int]] | None = list(spans)
+    else:
+        resolved_spans = chapter_spans(text, chapters) if chapters else None
+    span_starts = [start for start, _ in resolved_spans] if resolved_spans else None
+    hits: list[BookSearchHit] = []
+    line_no = 1
+    scanned_to = 0
+    for match in matches:
+        line_no += text.count("\n", scanned_to, match.offset)
+        scanned_to = match.offset
+        index = _chapter_at(span_starts, match.offset) if span_starts is not None else None
+        hits.append(
+            BookSearchHit(
+                offset=match.offset,
+                line_no=line_no,
+                chapter_index=index,
+                chapter_title=chapters[index].title if index is not None and chapters else "",
+                snippet=match.snippet,
+                matched=match.matched,
+            )
+        )
+    return BookSearchPage(
+        hits=tuple(hits),
+        total=total,
+        spans=tuple(resolved_spans) if resolved_spans is not None else (),
+    )
+
+
 def search_in_book(
     text: str,
     chapters: Sequence[Chapter] | None,
@@ -247,35 +320,22 @@ def search_in_book(
 ) -> list[BookSearchHit]:
     """Совпадения в тексте книги с привязкой к главе (для прыжка в читалке).
 
-    ``spans`` — готовые спаны из извлечения (#21): если переданы и совпадают
-    числом с главами, подстрочный поиск spans не выполняется.
+    Тонкая обёртка над ``search_book_page``: страница — тем же одним
+    проходом, просто вызывающему не нужны итог и спаны.
     """
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
+    return list(
+        search_book_page(
+            text,
+            chapters,
+            query,
+            case_sensitive=case_sensitive,
+            whole_word=whole_word,
+            context=context,
+            limit=limit,
+            spans=spans,
+            offset=offset,
+        ).hits
     )
-    cap = limit if limit is not None else 1 << 62
-    matches, _ = _find_in_text(text, pattern, context, cap, skip=offset)
-    if spans is not None and chapters and len(spans) == len(chapters):
-        resolved_spans: list[tuple[int, int]] | None = list(spans)
-    else:
-        resolved_spans = chapter_spans(text, chapters) if chapters else None
-    starts = _line_starts(text)
-    span_starts = [start for start, _ in resolved_spans] if resolved_spans else None
-    hits: list[BookSearchHit] = []
-    for match in matches:
-        index = _chapter_at(span_starts, match.offset) if span_starts is not None else None
-        hits.append(
-            BookSearchHit(
-                offset=match.offset,
-                line_no=bisect_right(starts, match.offset),
-                chapter_index=index,
-                chapter_title=chapters[index].title if index is not None and chapters else "",
-                snippet=match.snippet,
-                matched=match.matched,
-            )
-        )
-    return hits
-
 
 def _document_hits(
     doc: ExtractedDocument,

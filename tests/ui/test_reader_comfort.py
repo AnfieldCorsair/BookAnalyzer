@@ -132,6 +132,7 @@ def test_autoscroll_ticks_pause_and_end(main_window, tmp_path):
     bar = reader.text_area.verticalScrollBar()
 
     reader.autoscroll_speed_slider.setValue(240)
+    reader._flush_pending_settings()  # запись скорости — дебаунсом (P0-7)
     assert main_window._config.get("autoscroll_speed") == 240
     assert reader.autoscroll_speed_label.text() == "240 px/s"
 
@@ -213,6 +214,7 @@ def test_click_zone_width_configurable(main_window, tmp_path):
     bar = reader.text_area.verticalScrollBar()
     width = reader.text_area.viewport().width()
     reader.click_zone_width_slider.setValue(45)
+    reader._flush_pending_settings()
     assert main_window._config.get("click_zone_percent") == 45
 
     # Клик на 30% ширины при зоне 45% — уже «левая зона»: страница назад некуда
@@ -223,6 +225,7 @@ def test_click_zone_width_configurable(main_window, tmp_path):
     assert bar.value() > before
 
     reader.click_zone_width_slider.setValue(10)
+    reader._flush_pending_settings()
     assert main_window._config.get("click_zone_percent") == 10
     bar.setValue(bar.maximum() // 2)
     before = bar.value()
