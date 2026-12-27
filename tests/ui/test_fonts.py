@@ -25,6 +25,18 @@ def test_bundled_fonts_present_and_registered(qapp, config):
     assert families[:2] == ["Literata", "PT Serif"]
 
 
+def test_interface_font_applied_on_registration(qapp, config):
+    # Интерфейс — встроенная Literata вместо системного шрифта Qt:
+    # регистрация шрифтов ставит семейство приложению целиком.
+    previous = qapp.font()
+    try:
+        font_registry.ensure_fonts_registered(config)
+        assert font_registry.INTERFACE_FONT_FAMILY == "Literata"
+        assert qapp.font().family() == "Literata"
+    finally:
+        qapp.setFont(previous)
+
+
 def test_import_font_file_copies_and_registers(qapp, config):
     source = bundled_fonts_dir() / "PTSerif-Regular.ttf"
     families = font_registry.import_font_file(source, config.fonts_dir)

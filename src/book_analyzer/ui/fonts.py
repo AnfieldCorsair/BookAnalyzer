@@ -22,6 +22,9 @@ from PySide6.QtWidgets import QApplication
 FONT_EXTENSIONS = (".ttf", ".otf", ".ttc")
 # Встроенные семейства в начале списка выбора — одинаковый вид на любой ОС.
 BUNDLED_FAMILIES = ("Literata", "PT Serif")
+# Шрифт интерфейса — та же встроенная Literata (как читалка по умолчанию):
+# одинаковый вид на любой ОС вместо системного шрифта Qt.
+INTERFACE_FONT_FAMILY = "Literata"
 
 _REGISTERED_DIRS: set[Path] = set()
 
@@ -67,17 +70,36 @@ def register_fonts_in(directory: Path) -> list[str]:
     return families
 
 
+def apply_interface_font() -> None:
+    """Поставить шрифт интерфейса приложению целиком (семейство Literata).
+
+    Размер и прочие метрики берём у текущего шрифта приложения (системные
+    на платформе), меняем только семейство. Идемпотентно; без QApplication
+    (юнит-контекст) — no-op.
+    """
+    app = QApplication.instance()
+    if app is None:
+        return
+    font = app.font()
+    font.setFamily(INTERFACE_FONT_FAMILY)
+    app.setFont(font)
+
+
 def ensure_fonts_registered(config: object | None = None) -> None:
     """Зарегистрировать встроенные и пользовательские шрифты (идемпотентно).
 
     Пользовательская папка — ``fonts/`` рядом с конфигом; создаётся при
     первом запуске, чтобы было видно, куда класть свои гарнитуры.
+    Здесь же ставится шрифт интерфейса: регистрация вызывается из каждого
+    окна на старте, так Literata применяется и в приложении, и в скрипте
+    скриншотов одинаково.
     """
     register_fonts_in(bundled_fonts_dir())
     fonts_dir = getattr(config, "fonts_dir", None)
     if fonts_dir is not None:
         Path(fonts_dir).mkdir(parents=True, exist_ok=True)
         register_fonts_in(Path(fonts_dir))
+    apply_interface_font()
 
 
 def font_families() -> list[str]:
