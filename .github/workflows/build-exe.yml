@@ -64,7 +64,14 @@ jobs:
           if ($heading -notmatch "— (\d{4}-\d{2}-\d{2})") { throw "CHANGELOG heading for $version has no date" }
           $sectionDate = $Matches[1]
           $tagDate = [DateTimeOffset]::FromUnixTimeSeconds([long](git log -1 --format=%ct)).UtcDateTime.ToString("yyyy-MM-dd")
-          if ($sectionDate -ne $tagDate) { throw "CHANGELOG date $sectionDate != tag (UTC) date $tagDate" }
+          if ($sectionDate -ne $tagDate) {
+            # Дата обязана совпадать с UTC-датой тега — но только для тега:
+            # ручная QA-сборка (workflow_dispatch) датой не блокируется.
+            if ("${{ github.ref_type }}" -eq "tag") {
+              throw "CHANGELOG date $sectionDate != tag (UTC) date $tagDate"
+            }
+            echo "WARNING: CHANGELOG date $sectionDate != HEAD (UTC) date $tagDate (ручная сборка — допустимо; перед тегом дату выровнять)"
+          }
           ($body -join "`n").Trim() | Out-File -FilePath release-notes.md -Encoding utf8
           echo "Release notes extracted for $version"
       - name: Build with PyInstaller
