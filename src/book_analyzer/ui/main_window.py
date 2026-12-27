@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import OrderedDict
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -159,6 +160,15 @@ class MainWindow(QMainWindow):
         self._library = LibraryStore(config.library_path, config.covers_dir)
         self._reading_store = ReadingStore(config.reading_log_path)
         self._library_seeded = False
+        # Дебаунс поиска по библиотеке (perf #7): раньше _refresh_recent_books
+        # (полная перестройка списка с иконками) запускалась на каждый символ.
+        self._library_search_timer = QTimer(self)
+        self._library_search_timer.setSingleShot(True)
+        self._library_search_timer.setInterval(150)
+        self._library_search_timer.timeout.connect(self._refresh_recent_books)
+        # Кэш is_file по путям книг (TTL): серый цвет «файл пропал» не стоит
+        # stat() на каждую книгу на каждую перерисовку списка.
+        self._path_exists_cache: dict[str, tuple[float, bool]] = {}
         self._cover_pixmaps: dict[str, QPixmap | None] = {}
         self._placeholder_pixmaps: dict[str, QPixmap] = {}
         # Индекс поиска по библиотеке (заметки + журнал чтения): подпись
@@ -235,7 +245,7 @@ class MainWindow(QMainWindow):
             "Поиск по названию, автору, пути, заметкам…"
         )
         self.library_search_edit.textChanged.connect(
-            lambda _text: self._refresh_recent_books()
+            lambda _text: self._library_search_timer.start()
         )
         library_controls.addWidget(self.library_search_edit)
         self.library_collection_combo = QComboBox()
@@ -1565,6 +1575,20 @@ class MainWindow(QMainWindow):
             )
         return query in extra
 
+
+    _PATH_EXISTS_TTL_SECONDS = 10.0
+
+    def _record_file_exists(self, path: str) -> bool:
+        """``Path.is_file()`` с TTL-кэшем (perf #7): проверки файла на диске
+        не чаще раза в 10 с на путь; протухание кэша ограничено временем."""
+        now = time.monotonic()
+        cached = self._path_exists_cache.get(path)
+        if cached is not None and now - cached[0] < self._PATH_EXISTS_TTL_SECONDS:
+            return cached[1]
+        exists = Path(path).is_file()
+        self._path_exists_cache[path] = (now, exists)
+        return exists
+
     def _refresh_recent_books(self) -> None:
         """Пересобрать карточки библиотеки (имя сохранено для совместимости)."""
         if not hasattr(self, "recent_books_list"):
@@ -1611,7 +1635,7 @@ class MainWindow(QMainWindow):
                     if p
                 )
             )
-            if not Path(record.path).is_file():
+            if not self._record_file_exists(record.path):
                 item.setForeground(QColor("#8a8a8a"))
             self.recent_books_list.addItem(item)
             if selected_path == record.path:

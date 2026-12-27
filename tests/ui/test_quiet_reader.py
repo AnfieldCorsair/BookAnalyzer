@@ -155,3 +155,22 @@ def test_per_book_typography_overrides_global(qtbot, loaded_window, config):
     assert resumed is not None
     assert resumed.typography_size_spin.value() == 24  # per-book важнее
     assert resumed.text_area.font().pointSize() == 24
+
+
+def test_progress_bar_groups_many_chapters(qtbot):
+    # rc1-fix-5 (perf #9): у книги >200 глав сегментов ≤50 (группы),
+    # клик по сегменту ведёт в первую главу группы; у короткой книги
+    # сегменты — по главам, как раньше.
+    from book_analyzer.ui.reader_window import ChapterProgressBar
+
+    bar = ChapterProgressBar()
+    qtbot.addWidget(bar)
+    bar.resize(600, 14)
+    bar.set_progress([10.0] * 400, current=250, fraction=0.5)
+    assert bar.weights and len(bar.weights) == 400  # веса — по главам
+    assert len(bar._segment_bounds()) == len(bar.groups) <= 50
+    assert bar.groups[bar._current_group()][0] <= 250 <= bar.groups[bar._current_group()][1]
+
+    bar.set_progress([10.0] * 3, current=1, fraction=0.5)
+    assert bar.groups == [(0, 0), (1, 1), (2, 2)]
+    assert bar._current_group() == 1

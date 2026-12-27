@@ -82,10 +82,12 @@ def test_library_search_filter_and_sort(main_window, tmp_path):
     assert main_window.recent_books_list.count() == 2
 
     main_window.library_search_edit.setText("тихий")
+    main_window._library_search_timer.timeout.emit()  # дебаунс поиска (perf #7)
     assert main_window.recent_books_list.count() == 1
     assert "Тихий Дон" in main_window.recent_books_list.item(0).text()
 
     main_window.library_search_edit.clear()
+    main_window._library_search_timer.timeout.emit()
     assert main_window.recent_books_list.count() == 2
     # Сортировка по названию: «Мастер…» раньше «Тихий…» (М < Т).
     index = main_window.library_sort_combo.findData("title")
@@ -278,13 +280,16 @@ def test_library_search_matches_annotations_and_reading_log(main_window, tmp_pat
     )
 
     main_window.library_search_edit.setText("секретнаязаметкаabc")
+    main_window._library_search_timer.timeout.emit()  # дебаунс поиска (perf #7)
     assert main_window.recent_books_list.count() == 1
     assert "Мастер" in main_window.recent_books_list.item(0).text()
 
     main_window.library_search_edit.setText("уникальнаяцитатаxyz")
+    main_window._library_search_timer.timeout.emit()
     assert main_window.recent_books_list.count() == 1
 
     main_window.library_search_edit.setText("журнальное-название-two")
+    main_window._library_search_timer.timeout.emit()
     assert main_window.recent_books_list.count() == 1
     assert "Тихий" in main_window.recent_books_list.item(0).text()
 
@@ -510,3 +515,21 @@ def test_collection_manager_rename_merge_delete_bulk(main_window, tmp_path):
         for i in range(main_window.library_collection_combo.count())
     ]
     assert "Все коллекции" in combo_texts
+
+
+def test_library_search_debounced_not_per_keystroke(main_window, tmp_path):
+    # rc1-fix-5 (perf #7): ввод в поиск не перестраивает список синхронно —
+    # обновление приходит по таймеру дебаунса (150 мс после последнего символа).
+    one = tmp_path / "one.txt"
+    one.write_text(TXT_ONE, encoding="utf-8")
+    two = tmp_path / "two.txt"
+    two.write_text(TXT_TWO, encoding="utf-8")
+    assert main_window.load_book(one) is True
+    assert main_window.load_book(two) is True
+    assert main_window.recent_books_list.count() == 2
+
+    main_window.library_search_edit.setText("тихий")
+    assert main_window.recent_books_list.count() == 2  # ещё не перестроено
+    assert main_window._library_search_timer.isActive()
+    main_window._library_search_timer.timeout.emit()
+    assert main_window.recent_books_list.count() == 1
