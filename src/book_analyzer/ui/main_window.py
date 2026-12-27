@@ -1196,6 +1196,7 @@ class MainWindow(QMainWindow):
         "font_family",
         "font_size",
         "line_spacing",
+        "interface_font_size",
     )
 
     def export_backup(self, path: str | Path) -> BackupExportSummary:

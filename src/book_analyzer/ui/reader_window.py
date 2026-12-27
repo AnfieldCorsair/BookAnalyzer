@@ -89,7 +89,11 @@ from book_analyzer.core import (
     write_book_text,
 )
 from book_analyzer.reading_store import ReadingStore
-from book_analyzer.ui.fonts import ensure_fonts_registered, font_families
+from book_analyzer.ui.fonts import (
+    ensure_fonts_registered,
+    font_families,
+    set_combo_font_previews,
+)
 from book_analyzer.ui.theme import THEMES, get_stylesheet
 
 logger = logging.getLogger(__name__)
@@ -2628,6 +2632,7 @@ class ReaderWindow(QWidget):
         if font_index < 0:
             self.typography_font_combo.insertItem(0, current_font)
             font_index = 0
+        set_combo_font_previews(self.typography_font_combo)
         self.typography_font_combo.setCurrentIndex(font_index)
         layout.addWidget(self.typography_font_combo)
 
