@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -238,6 +239,8 @@ def test_store_normalizes_book_path(tmp_path):
     store = AnnotationStore(tmp_path / "annotations.json")
     store.add(make_annotation(book_path="books/../books/a.txt", quote="цитата"))
     expected = str((Path.cwd() / "books" / "a.txt").resolve())
+    if sys.platform.startswith("win"):  # normalize_book_path кейсфолдит на Windows
+        expected = expected.casefold()
     assert store.list_for_book("books/a.txt")[0].quote == "цитата"
     assert store.list_for_book(expected)[0].quote == "цитата"
     assert store.list_for_book("./books/a.txt")[0].quote == "цитата"

@@ -219,10 +219,7 @@ def _mixed_folder(tmp_path):
 def test_search_folder_mixed_formats(tmp_path):
     folder = _mixed_folder(tmp_path)
     result = search_folder(folder, "сигнал")
-    by_name = {
-        path.rsplit("/", 1)[-1] if "/" in path else path.rsplit("\\", 1)[-1]: count
-        for path, count in result.file_counts.items()
-    }
+    by_name = {Path(path).name: count for path, count in result.file_counts.items()}
     assert by_name == {
         "a.txt": 2,
         "b.md": 1,
@@ -237,7 +234,7 @@ def test_search_folder_mixed_formats(tmp_path):
     assert result.total_matches == 12
     assert len(result.hits) == 12 and not result.truncated
     assert result.files_searched == 9
-    error_names = {p.rsplit("/", 1)[-1] for p, _ in result.errors}
+    error_names = {Path(p).name for p, _ in result.errors}
     assert error_names == {"junk.txt", "broken.docx"}
 
     fb2_hit = next(h for h in result.hits if h.file_path.endswith("book.fb2"))
@@ -261,14 +258,12 @@ def test_search_folder_recursive_truncation_and_size(tmp_path):
 
     oversized = search_folder(folder, "сигнал", max_file_size=10)
     # #23: текстовые крупнее лимита ищутся потоково, zip-форматы — в ошибки.
-    streamed = {path.rsplit("/", 1)[-1] for path in oversized.file_counts}
+    streamed = {Path(path).name for path in oversized.file_counts}
     assert {"a.txt", "b.md", "c.html", "inner.txt"} <= streamed
     # Потоковый HTML ищется по сырому markup: совпадение в <script> тоже видно.
     assert oversized.total_matches == 2 + 1 + 2 + 1  # без docx/odt/rtf/epub/fb2
     assert oversized.files_searched == 4
-    too_big = {
-        path.rsplit("/", 1)[-1] for path, msg in oversized.errors if "слишком большой" in msg
-    }
+    too_big = {Path(path).name for path, msg in oversized.errors if "слишком большой" in msg}
     assert {"d.docx", "e.odt", "f.rtf", "book.epub", "book.fb2"} <= too_big
 
 

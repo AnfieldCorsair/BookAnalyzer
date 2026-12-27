@@ -15,7 +15,7 @@ from book_analyzer.core import (
     sort_records,
     title_from_filename,
 )
-from book_analyzer.library_store import LibraryStore
+from book_analyzer.library_store import LibraryStore, normalize_book_path
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-payload"
 
@@ -95,13 +95,16 @@ def test_store_upsert_dedup_by_book_id_and_path(tmp_path):
     store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
     store.upsert(_record())
     # Тот же book_id, другой путь (книгу перенесли) — одна запись, новый путь.
-    moved = store.upsert(_record(path="/books/moved/a.txt"), now="2026-01-02T00:00:00+00:00")
+    # Путь — настоящий абсолютный: захардкоженный "/books/…" на Windows
+    # резолвится от текущего диска и тест становится платформенно-зависимым.
+    moved_path = str(tmp_path / "moved" / "a.txt")
+    moved = store.upsert(_record(path=moved_path), now="2026-01-02T00:00:00+00:00")
     assert len(store.list_books()) == 1
-    assert moved.path == "/books/moved/a.txt"
+    assert moved.path == normalize_book_path(moved_path)
     assert moved.added_at.startswith("2026-01-01")
     assert moved.last_opened_at.startswith("2026-01-02")
     # Новый book_id по тому же пути (файл изменился) — заменяет, а не дублирует.
-    store.upsert(_record(book_id="id2", path="/books/moved/a.txt"))
+    store.upsert(_record(book_id="id2", path=moved_path))
     assert [r.book_id for r in store.list_books()] == ["id2"]
     # Перезачитанное с диска состояние совпадает.
     reloaded = LibraryStore(tmp_path / "library.json", tmp_path / "covers")

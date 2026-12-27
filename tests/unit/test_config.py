@@ -73,6 +73,8 @@ def test_default_config_path_per_platform(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Path.home() на Windows читает USERPROFILE, а не HOME
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     assert default_config_path() == (
         tmp_path / "home" / "Library" / "Application Support" / "BookAnalyzer" / "config.json"
     )
