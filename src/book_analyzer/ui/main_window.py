@@ -154,6 +154,7 @@ class MainWindow(QMainWindow):
         self._reading_store = ReadingStore(config.reading_log_path)
         self._library_seeded = False
         self._cover_pixmaps: dict[str, QPixmap | None] = {}
+        self._placeholder_pixmaps: dict[str, QPixmap] = {}
         # Индекс поиска по библиотеке (заметки + журнал чтения): подпись
         # файлов-источников и собранные haystack'и по book_id/пути.
         self._search_index_sig: tuple | None = None
@@ -643,6 +644,7 @@ class MainWindow(QMainWindow):
             merged = self._library.upsert(record, cover_data=cover_data)
             self._cover_pixmaps.pop(merged.cover, None)
             self._cover_pixmaps.pop(merged.custom_cover, None)
+            self._placeholder_pixmaps.pop(merged.book_id, None)
             if self._library.last_save_error:
                 self.statusBar().showMessage(
                     f"Библиотека не сохранена: {self._library.last_save_error}", 8000
@@ -661,6 +663,7 @@ class MainWindow(QMainWindow):
             self._library.remove(record.book_id)
             self._cover_pixmaps.pop(record.cover, None)
             self._cover_pixmaps.pop(record.custom_cover, None)
+            self._placeholder_pixmaps.pop(record.book_id, None)
         recent = self._config.get("recent_books")
         remaining = (
             [p for p in recent if p not in keys] if isinstance(recent, list) else []
@@ -796,12 +799,23 @@ class MainWindow(QMainWindow):
         return self._cover_pixmaps[name]
 
     def _placeholder_cover(self, record: BookRecord) -> QPixmap:
-        """Сгенерированная обложка без встроенной: автор, название, формат.
+        """Сгенерированная обложка карточки, кэш по ``book_id``.
 
-        Для txt и прочих форматов без обложки рисуем «корешок» по
-        метаданным записи: цвет — по хэшу книги, сверху автор (если
-        есть), по центру название с переносом по ширине, снизу формат.
+        Рисование «корешка» (переносы текста, QPainter) на каждую карточку
+        при каждой перерисовке библиотеки на тысячах записей — сотни мс;
+        запись сбрасывается при смене метаданных (открытие книги, диалог
+        свойств, импорт бэкапа, удаление).
         """
+        cached = self._placeholder_pixmaps.get(record.book_id)
+        if cached is not None:
+            return cached
+        pixmap = self._build_placeholder_cover(record)
+        self._placeholder_pixmaps[record.book_id] = pixmap
+        return pixmap
+
+    def _build_placeholder_cover(self, record: BookRecord) -> QPixmap:
+        """«Корешок» по метаданным: цвет — по хэшу книги, сверху автор (если
+        есть), по центру название с переносом по ширине, снизу формат."""
         pixmap = QPixmap(96, 136)
         seed = sum((record.book_id or record.title).encode("utf-8", "ignore"))
         color = QColor(_PLACEHOLDER_COLORS[seed % len(_PLACEHOLDER_COLORS)])
@@ -876,8 +890,12 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap if pixmap is not None else self._placeholder_cover(record))
 
     def _elided(self, text: str, width: int = 182) -> str:
-        metrics = QFontMetrics(self.recent_books_list.font())
-        return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        font = self.recent_books_list.font()
+        cached = getattr(self, "_elided_metrics", None)
+        if cached is None or cached[0] != font:
+            cached = (font, QFontMetrics(font))
+            self._elided_metrics = cached
+        return cached[1].elidedText(text, Qt.TextElideMode.ElideRight, width)
 
     def _library_item_text(self, record: BookRecord) -> str:
         lines = [self._elided(record.display_title or Path(record.path).name)]
@@ -1265,6 +1283,7 @@ class MainWindow(QMainWindow):
             else:
                 books_added += 1
             self._library.upsert(record, save=False)
+            self._placeholder_pixmaps.pop(record.book_id, None)
         save_failed = False
         if data.books:
             self._library.save()
@@ -1675,6 +1694,7 @@ class MainWindow(QMainWindow):
         updated = self._library.get(book_id)
         if updated is not None:
             self._cover_pixmaps.pop(updated.effective_cover, None)
+        self._placeholder_pixmaps.pop(record.book_id, None)
         self._refresh_recent_books()
         shown_title = (updated or record).display_title
         if self._library.last_save_error:

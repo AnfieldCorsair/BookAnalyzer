@@ -334,3 +334,19 @@ def test_export_markdown_color_labels_and_heading_escaping():
     assert "\n## Подделка заголовка" not in text  # инъекции структуры нет
     assert "## \\# Глава с решёткой" in text
     assert "*Цвет выделения: Розовый*" in text
+
+
+def test_normalize_book_path_is_cached(tmp_path):
+    # Аудит производительности (#59): resolve() ходит в ФС и вызывался
+    # тысячами раз за перерисовку библиотеки — результат кэшируется.
+    from book_analyzer.annotations_store import _normalize_book_path_cached
+
+    _normalize_book_path_cached.cache_clear()
+    book = tmp_path / "книга.txt"
+    first = normalize_book_path(str(book))
+    second = normalize_book_path(book)  # Path на входе — тот же ключ строки
+    assert first == second
+    info = _normalize_book_path_cached.cache_info()
+    assert info.hits >= 1
+    assert normalize_book_path(None) == ""
+    assert normalize_book_path("   ") == ""

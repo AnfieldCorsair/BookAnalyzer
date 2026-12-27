@@ -205,8 +205,12 @@ def chapter_spans(text: str, chapters: Sequence[Chapter]) -> list[tuple[int, int
     return spans
 
 
-def _chapter_at(spans: Sequence[tuple[int, int]], offset: int) -> int | None:
-    starts = [start for start, _ in spans]
+def _chapter_at(starts: Sequence[int], offset: int) -> int | None:
+    """Индекс главы по смещению; ``starts`` предвычисляются один раз на поиск.
+
+    Раньше список стартов строился на каждый вызов (каждое совпадение) —
+    O(совпадений × глав): на большой книге без лимита это квадратично.
+    """
     index = bisect_right(starts, offset) - 1
     return index if index >= 0 else None
 
@@ -256,9 +260,10 @@ def search_in_book(
     else:
         resolved_spans = chapter_spans(text, chapters) if chapters else None
     starts = _line_starts(text)
+    span_starts = [start for start, _ in resolved_spans] if resolved_spans else None
     hits: list[BookSearchHit] = []
     for match in matches:
-        index = _chapter_at(resolved_spans, match.offset) if resolved_spans else None
+        index = _chapter_at(span_starts, match.offset) if span_starts is not None else None
         hits.append(
             BookSearchHit(
                 offset=match.offset,
@@ -291,10 +296,11 @@ def _document_hits(
     else:
         spans = chapter_spans(doc.text, chapters) if chapters else None
     starts = _line_starts(doc.text)
+    span_starts = [start for start, _ in spans] if spans else None
     matches, total = _find_in_text(doc.text, pattern, context, cap)
     hits: list[SearchHit] = []
     for match in matches:
-        index = _chapter_at(spans, match.offset) if spans else None
+        index = _chapter_at(span_starts, match.offset) if span_starts is not None else None
         hits.append(
             SearchHit(
                 file_path=file_path,
