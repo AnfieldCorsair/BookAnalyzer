@@ -241,6 +241,33 @@ class AnalyticsWindow(QWidget):
         self.heroes_edit = QLineEdit("Химик, Сигнал")
         self.heroes_edit.setObjectName("heroesNameEdit")
         heroes_form.addWidget(self.heroes_edit)
+        self.heroes_exact_box = QCheckBox("Точное слово")
+        self.heroes_exact_box.setObjectName("heroesExactBox")
+        self.heroes_exact_box.setToolTip(
+            "Считать только целые слова, а не подстроки внутри других слов "
+            "(«Сигнал» не найдётся в «Сигналке»). Выключено — прежний "
+            "подстрочный подсчёт."
+        )
+        saved_heroes_exact = self._config.get("analytics_heroes_exact")
+        self.heroes_exact_box.setChecked(
+            True if saved_heroes_exact is None else bool(saved_heroes_exact)
+        )
+        self.heroes_exact_box.toggled.connect(self._on_heroes_mode_toggled)
+        heroes_form.addWidget(self.heroes_exact_box)
+        self.heroes_morpho_box = QCheckBox("Морфология")
+        self.heroes_morpho_box.setObjectName("heroesMorphoBox")
+        self.heroes_morpho_box.setToolTip(
+            "Формы одного слова считаются одним именем: "
+            "сигнал/сигнала/сигналом (лёгкий русский стемминг без словаря). "
+            "Работает только при включённом «Точное слово»."
+        )
+        saved_heroes_morpho = self._config.get("analytics_heroes_morphology")
+        self.heroes_morpho_box.setChecked(
+            True if saved_heroes_morpho is None else bool(saved_heroes_morpho)
+        )
+        self.heroes_morpho_box.toggled.connect(self._on_heroes_mode_toggled)
+        heroes_form.addWidget(self.heroes_morpho_box)
+        self._sync_heroes_morpho_enabled()
         self.heroes_run_button = QPushButton("Анализ")
         self.heroes_run_button.setObjectName("heroesRunButton")
         self.heroes_run_button.clicked.connect(self.run_heroes_analysis)
@@ -335,12 +362,32 @@ class AnalyticsWindow(QWidget):
             if isinstance(full_text, str):
                 self.sentence_preview.setPlainText(full_text)
 
+    def _sync_heroes_morpho_enabled(self) -> None:
+        self.heroes_morpho_box.setEnabled(self.heroes_exact_box.isChecked())
+
+    def _on_heroes_mode_toggled(self, *_args: object) -> None:
+        self._config.set(
+            "analytics_heroes_exact", self.heroes_exact_box.isChecked()
+        )
+        self._config.set(
+            "analytics_heroes_morphology", self.heroes_morpho_box.isChecked()
+        )
+        self._sync_heroes_morpho_enabled()
+        if self.heroes_table.columnCount() > 1:
+            self.run_heroes_analysis()
+
     def run_heroes_analysis(self) -> None:
         """Пересчитать таблицу «Герои» по именам из поля ввода."""
         names = parse_names(self.heroes_edit.text())
         if not names:
             return
-        table = count_mentions(self._chapters, names)
+        if not self.heroes_exact_box.isChecked():
+            mode = "substring"
+        elif self.heroes_morpho_box.isChecked():
+            mode = "morphology"
+        else:
+            mode = "exact"
+        table = count_mentions(self._chapters, names, mode)
         self.heroes_table.setColumnCount(1 + len(names))
         self.heroes_table.setHorizontalHeaderLabels(["Глава", *names])
         heroes_header = self.heroes_table.horizontalHeader()

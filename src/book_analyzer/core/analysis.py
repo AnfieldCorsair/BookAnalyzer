@@ -13,6 +13,8 @@ from __future__ import annotations
 import bisect
 import re
 from collections import Counter
+from functools import lru_cache
+from typing import Literal
 
 from .models import (
     Chapter,
@@ -28,7 +30,7 @@ from .models import (
 # Версия алгоритмов вкладок аналитики. Входит в ключ кэша окон аналитики
 # в главном окне: изменили расчёт — инкремент, чтобы старые окна из кэша
 # не показывали устаревшие таблицы.
-ANALYSIS_ALGORITHM_VERSION = 1
+ANALYSIS_ALGORITHM_VERSION = 2  # v2: «Герои» — режимы точного слова и морфологии
 
 # Стоп-слова legacy (в исходнике «что» и «как» были продублированы —
 # в множестве это не влияет на результат, здесь оставлены уникальные:
@@ -209,6 +211,117 @@ def find_repetitions(
 
 
 # --- Вкладка «Герои» ---------------------------------------------------------
+#
+# Режимы подсчёта (бета-трека): legacy-подстрока, точное слово (границы
+# словоформ) и точное слово с морфологией — лёгкий русский стемминг без
+# словаря. Морфология нужна, чтобы «Сигнал/Сигнала/Сигналом» считались
+# одним именем, но «Сигналка» — уже другим словом.
+
+_RU_VOWELS = frozenset("аеиоуыэюя")
+_RU_GERUND = (
+    "авшись", "явшись", "авши", "явши", "ывшись", "ывши", "вшись", "вши",
+    "ав", "яв", "ыв", "в",
+)
+_RU_REFLEXIVE = ("ся", "сь")
+_RU_ADJECTIVAL = (
+    "ими", "его", "ого", "ему", "ому", "ее", "ие", "ые", "ое", "ей", "ий",
+    "ый", "ой", "ем", "им", "ым", "ом", "их", "ых", "ую", "юю", "ая", "яя",
+    "ою", "ею",
+)
+_RU_PARTICIPLE = (
+    "аем", "яем", "анн", "янн", "авш", "явш", "аущ", "яущ", "ащ", "ящ",
+    "ивш", "ующ",
+)
+_RU_VERB_A = ("аете", "аешь", "ает", "ают", "аем")
+_RU_VERB = (
+    "ила", "ыла", "ена", "ейте", "уйте", "или", "ыли", "ило", "ыло",
+    "ено", "ует", "уют", "ишь", "ешь", "ите", "ити", "ить", "ыть", "ят",
+    "ит", "ет", "ют", "ей", "уй", "ил", "ыл", "им", "ым", "ен", "нно",
+)
+_RU_NOUN = (
+    "иями", "ями", "ами", "иях", "иям", "ием", "ией", "ию", "ие",
+    "ья", "ия", "ью", "ье", "еи", "ии", "ям", "ем", "ам", "ом",
+    "ах", "ях", "ев", "ов", "ей", "ой", "ий", "а", "е", "и", "й", "о",
+    "у", "ы", "ь", "ю", "я",
+)
+
+
+def _rv_start(word: str) -> int:
+    """Начало RV-области: индекс после первого согласного после гласной."""
+    for i in range(1, len(word)):
+        if word[i - 1] in _RU_VOWELS and word[i] not in _RU_VOWELS:
+            return i + 1
+    return len(word)
+
+
+def _strip_one(stem: str, endings: tuple[str, ...], rv_start: int) -> str:
+    """Снять самое длинное окончание, целиком лежащее в RV-области."""
+    best = ""
+    for ending in endings:
+        if (
+            len(ending) > len(best)
+            and stem.endswith(ending)
+            and len(stem) - len(ending) >= rv_start
+        ):
+            best = ending
+    return stem[: len(stem) - len(best)] if best else stem
+
+
+@lru_cache(maxsize=20000)
+def russian_stem(word: str) -> str:
+    """Лёгкий русский стемминг без словаря (Snowball-подобные правила).
+
+    Нормализует регистр и «ё»→«е», затем последовательно снимает деепричастия,
+    возвратный суффикс, прилагательные (+причастия), глаголы, существительные,
+    «ость», превосходную степень, удвоенное «нн» и мягкий знак — окончания
+    обязаны лежать в RV-области, чтобы не ломать короткие слова («нос», «дом»).
+    Не-кириллические слова возвращаются как есть (в нижнем регистре).
+
+    Ограничения: без словаря — супплетивные формы («время/времена») и ряд
+    окончаний («словами» к «слову» не приклеится) остаются разными основами;
+    уменьшительные («сигналка» ≠ «сигнал») сознательно не склеиваются.
+    Порядок шагов отдаёт приоритет существительным и прилагательным
+    (цель применения — имена героев): глагольный шаг идёт только если
+    существительный ничего не снял, а «прошедшее время на -л» с настоящим
+    («работал»/«работает») не склеивается — без словаря «сигнал» и
+    «работал» неразличимы по форме.
+    """
+    stem = word.lower().replace("ё", "е")
+    if len(stem) <= 2 or not any("а" <= ch <= "я" for ch in stem):
+        return stem
+    rv = _rv_start(stem)
+    stem = _strip_one(stem, _RU_GERUND, rv)
+    stem = _strip_one(stem, _RU_REFLEXIVE, rv)
+    before = stem
+    stem = _strip_one(stem, _RU_ADJECTIVAL, rv)
+    if stem != before:
+        stem = _strip_one(stem, _RU_PARTICIPLE, rv)
+    before = stem
+    stem = _strip_one(stem, _RU_NOUN, rv)
+    if stem == before:
+        stem = _strip_one(stem, _RU_VERB_A, rv)
+        if stem == before:
+            stem = _strip_one(stem, _RU_VERB, rv)
+    # Деривационный суффикс «ость/ост» снимается только в R2 (RV от RV).
+    r2 = rv + _rv_start(stem[rv:]) if rv < len(stem) else len(stem)
+    stem = _strip_one(stem, ("ость", "ост"), r2)
+    stem = _strip_one(stem, ("ейше", "ейш"), rv)
+    if stem.endswith("нн") and len(stem) - 1 >= rv:
+        stem = stem[:-1]
+    stem = stem.removesuffix("ь")
+    return stem
+
+
+_TOKEN_RE = re.compile(r"[a-zа-я0-9]+")
+
+
+def _word_tokens(text: str) -> list[str]:
+    """Словоформы текста: токены букв/цифр в нижнем регистре, «ё»→«е»."""
+    return _TOKEN_RE.findall(text.lower().replace("ё", "е"))
+
+
+MentionMode = Literal["substring", "exact", "morphology"]
+MENTION_MODES = ("substring", "exact", "morphology")
 
 
 def parse_names(value: str) -> list[str]:
@@ -216,17 +329,64 @@ def parse_names(value: str) -> list[str]:
     return [name.strip() for name in value.split(",") if name.strip()]
 
 
-def count_mentions(chapters: list[Chapter], names: list[str]) -> MentionTable:
-    """Подстрочный подсчёт упоминаний каждого имени по каждой главе.
+def count_mentions(
+    chapters: list[Chapter],
+    names: list[str],
+    mode: MentionMode = "substring",
+) -> MentionTable:
+    """Подсчёт упоминаний каждого имени по каждой главе.
 
-    Известная особенность legacy: ``str.count`` без границ слова —
-    «Сигнал» найдётся и внутри «Сигнала».
+    Режимы:
+    - ``substring`` (legacy по умолчанию для совместимости): ``str.count``
+      без границ слова — «Сигнал» найдётся и внутри «Сигнала»;
+    - ``exact``: только целые словоформы (токены букв/цифр, без регистра,
+      «ё»=«е»): «Сигналка» не засчитается, «СИГНАЛ» — да;
+    - ``morphology``: как ``exact``, но сравнение по русской основе
+      (:func:`russian_stem`): «Сигнала/Сигналом» = «Сигнал».
+
+    Имена из нескольких слов («Анна Каренина») в точных режимах ищутся
+    последовательностью словоформ подряд.
     """
+    if mode not in MENTION_MODES:
+        raise ValueError(f"Неизвестный режим подсчёта героев: {mode!r}")
     rows: list[MentionRow] = []
+    if mode == "substring":
+        for chapter in chapters:
+            content_lower = chapter.content.lower()
+            counts = tuple(content_lower.count(name.lower()) for name in names)
+            rows.append(MentionRow(chapter_title=chapter.title, counts=counts))
+        return MentionTable(names=tuple(names), rows=tuple(rows))
+
+    def name_keys(name: str) -> tuple[str, ...]:
+        tokens = _word_tokens(name)
+        if mode == "morphology":
+            return tuple(russian_stem(token) for token in tokens)
+        return tuple(tokens)
+
+    wanted = [name_keys(name) for name in names]
     for chapter in chapters:
-        content_lower = chapter.content.lower()
-        counts = tuple(content_lower.count(name.lower()) for name in names)
-        rows.append(MentionRow(chapter_title=chapter.title, counts=counts))
+        tokens = _word_tokens(chapter.content)
+        if mode == "morphology":
+            keys = [russian_stem(token) for token in tokens]
+        else:
+            keys = tokens
+        counter = Counter(keys)
+        counts: list[int] = []
+        for key in wanted:
+            if len(key) == 1:
+                counts.append(counter.get(key[0], 0))
+            elif key:
+                size = len(key)
+                counts.append(
+                    sum(
+                        1
+                        for i in range(len(keys) - size + 1)
+                        if tuple(keys[i : i + size]) == key
+                    )
+                )
+            else:
+                counts.append(0)
+        rows.append(MentionRow(chapter_title=chapter.title, counts=tuple(counts)))
     return MentionTable(names=tuple(names), rows=tuple(rows))
 
 
