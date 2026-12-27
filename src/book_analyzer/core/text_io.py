@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -164,6 +165,7 @@ _LANGUAGE_DISTINCTIVE: dict[str, str] = {
 }
 _LEGACY_ENCODINGS = ("cp1251", "koi8-r", "cp866")
 _ENCODING_SAMPLE_SIZE = 32_768
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
 # Порог уверенности детектора: ниже — явный fallback (utf-8 при строгой
 # валидности, иначе cp1251), а не «кто набрал хоть что-то». Единица счёта —
 # частотное слово (=10 очков), порог ~3 слова прозы на образец.
@@ -189,30 +191,37 @@ class EncodingDetection:
     runner_up_score: int = 0
 
 
-def _encoding_score(sample: str, language: str = "ru") -> int:
-    """Очки правдоподобности прозы языка: частотные слова ×10 + доля кириллицы + характерные буквы."""
-    lowered = f" {sample.lower()} "
+def _encoding_score(
+    language: str, lowered: str, letters: int, cyrillic: int
+) -> int:
+    """Очки правдоподобности прозы языка по предвычисленным метрикам текста.
+
+    Частотные слова ×10 + бонус за долю кириллицы + характерные буквы.
+    Метрики считаются один раз на кандидата-декодирование в
+    ``_best_language_score`` (раньше полный проход по образцу повторнялся
+    на каждый из пяти языков — 30 проходов на файл вместо шести).
+    """
     score = 10 * sum(
         lowered.count(word) for word in _LANGUAGE_COMMON_WORDS[language]
     )
-    letters = sum(1 for ch in sample if ch.isalpha())
-    cyrillic = sum(1 for ch in sample if "\u0400" <= ch <= "\u04ff")
     if letters and cyrillic / letters > 0.5:
         score += 5
-    distinctive = _LANGUAGE_DISTINCTIVE[language]
-    lowered_core = sample.lower()
     # Бонус характерных букв ограничен: это тай-брейк между языками, а не
     # доминанта — иначе модзибаке (UTF-8, прочитанный как CP1251) набирал
     # бы очки за «ъ» из байтов продолжения больше, чем верный текст.
-    score += min(10, sum(lowered_core.count(ch) for ch in distinctive))
+    # Пробелы по краям ``lowered`` на подсчёт букв не влияют.
+    score += min(10, sum(lowered.count(ch) for ch in _LANGUAGE_DISTINCTIVE[language]))
     return score
 
 
 def _best_language_score(text: str) -> tuple[int, str]:
     """Лучший (счёт, язык) по всем языковым образцам декодированного текста."""
+    lowered = f" {text.lower()} "
+    letters = sum(map(str.isalpha, text))
+    cyrillic = len(_CYRILLIC_RE.findall(text))
     best_score, best_lang = -1, "ru"
     for language in _LANGUAGE_COMMON_WORDS:
-        score = _encoding_score(text, language)
+        score = _encoding_score(language, lowered, letters, cyrillic)
         if score > best_score:
             best_score, best_lang = score, language
     return best_score, best_lang
@@ -240,7 +249,9 @@ def detect_encoding_detailed(data: bytes) -> EncodingDetection:
     even_sample = sample[: len(sample) // 2 * 2]
     if bom_encoding is not None:
         text = data.decode(bom_encoding, errors="replace")
-        score, language = _best_language_score(text)
+        # Скоринг — по образцу: полный текст 20-МБ книги ради языка не нужен
+        # (у BOM-пути confidence и так выставлен в 1.0).
+        score, language = _best_language_score(text[:_ENCODING_SAMPLE_SIZE])
         return EncodingDetection(bom_encoding, language, 1.0, score, 0)
 
     utf8_valid = True

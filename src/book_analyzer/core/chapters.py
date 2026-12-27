@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 
 from .models import Chapter
 
@@ -193,7 +192,9 @@ def _with_txt_ids(chapters: list[Chapter]) -> list[Chapter]:
         base = _normalize_heading(chapter.title) or "chapter"
         ordinal = seen.get(base, 0)
         seen[base] = ordinal + 1
-        result.append(replace(chapter, chapter_id=f"txt:{base}#{ordinal}"))
+        result.append(
+            Chapter(chapter.title, chapter.content, chapter_id=f"txt:{base}#{ordinal}")
+        )
     return result
 
 

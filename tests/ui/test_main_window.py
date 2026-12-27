@@ -183,3 +183,43 @@ def test_settings_saves_keywords_list_and_toc_mode(qtbot, loaded_window, config,
     options = config.chapter_options()
     assert options["mode"] == "regex"
     assert options["pattern"] == r"^Глава\s+\d+\s*$"
+
+
+def test_placeholder_cover_cached_and_invalidated_on_edit(main_window, tmp_path, monkeypatch):
+    # Аудит производительности (#59): «корешок» рисуется один раз на книгу,
+    # а не на каждую перерисовку; правка метаданных кэш сбрасывает.
+    from PySide6.QtWidgets import QDialog
+
+    import book_analyzer.ui.main_window as main_module
+
+    book_path = tmp_path / "книга.txt"
+    book_path.write_text("Глава 1\nТекст книги.\n", encoding="utf-8")
+    assert main_window.load_book(str(book_path)) is True
+    record = main_window._library.find_by_path(str(book_path))
+    assert record is not None
+
+    first = main_window._placeholder_cover(record)
+    assert main_window._placeholder_cover(record) is first
+
+    class _FakePropertiesDialog:
+        def __init__(self, record, cover_pixmap, fallback_pixmap, parent):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def custom_title(self):
+            return "Новое название"
+
+        def custom_author(self):
+            return ""
+
+        def cover_action(self):
+            return "keep", None
+
+    monkeypatch.setattr(main_module, "BookPropertiesDialog", _FakePropertiesDialog)
+    main_window._edit_book_properties(record)
+
+    updated = main_window._library.get(record.book_id)
+    assert updated is not None and updated.display_title == "Новое название"
+    assert main_window._placeholder_cover(updated) is not first

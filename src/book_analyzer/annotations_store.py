@@ -19,6 +19,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from contextlib import suppress
+from functools import cache
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -45,12 +46,22 @@ def normalize_book_path(path: str | Path | None) -> str:
     Один и тот же файл, заданный относительным и абсолютным путём, должен
     давать один набор заметок. ``book_id`` по хэшу содержимого — следующий
     шаг (нужен порту, где десктопный путь не имеет смысла); пока — resolve.
+
+    Результат кэшируется по строке пути: ``Path.resolve()`` ходит в файловую
+    систему, а функция вызывается тысячами раз за перерисовку библиотеки;
+    смена цели симлинка посреди сессии при этом не подхватывается — для
+    путей книг это приемлемо.
     """
     if path is None:
         return ""
     text = str(path).strip()
     if not text:
         return ""
+    return _normalize_book_path_cached(text)
+
+
+@cache
+def _normalize_book_path_cached(text: str) -> str:
     try:
         normalized = str(Path(text).expanduser().resolve())
     except (OSError, RuntimeError):
