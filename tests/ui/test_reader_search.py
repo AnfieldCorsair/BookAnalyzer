@@ -81,6 +81,7 @@ def test_analytics_word_single_click_opens_reader_search(qtbot, loaded_window):
     analytics = loaded_window.open_analytics()
     assert analytics is not None
     qtbot.addWidget(analytics)
+    qtbot.waitUntil(lambda: analytics._bundle_state == "ready", timeout=10000)
     analytics.tabs.setCurrentIndex(1)
     first = analytics.words_table.item(0, 0)
     assert first is not None and first.text() == "сигнал"
@@ -101,6 +102,7 @@ def test_analytics_word_exact_form_setting(qtbot, loaded_window, config):
     analytics = loaded_window.open_analytics()
     assert analytics is not None
     qtbot.addWidget(analytics)
+    qtbot.waitUntil(lambda: analytics._bundle_state == "ready", timeout=10000)
     analytics.tabs.setCurrentIndex(1)
     first = analytics.words_table.item(0, 0)
     assert first is not None and first.text() == "сигнал"

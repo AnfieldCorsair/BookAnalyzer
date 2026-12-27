@@ -79,6 +79,7 @@ def test_epub_analytics_uses_spine_chapters(qtbot, main_window, tmp_path):
     assert analytics is not None
     assert [c.title for c in analytics._chapters] == reader_titles
 
+    qtbot.waitUntil(lambda: analytics._bundle_state == "ready", timeout=10000)
     analytics.tabs.setCurrentIndex(2)  # «Предложения» — колонка главы
     sentence_chapters = {
         analytics.sentences_table.item(r, 1).text()
@@ -89,7 +90,8 @@ def test_epub_analytics_uses_spine_chapters(qtbot, main_window, tmp_path):
 
     analytics.tabs.setCurrentIndex(4)  # «Герои» группирует подсчёты по главам
     analytics.heroes_edit.setText("Химик, Сигнала")
-    analytics.heroes_run_button.click()
+    with qtbot.waitSignal(analytics.heroes_ready, timeout=5000):
+        analytics.heroes_run_button.click()
     rows = {
         analytics.heroes_table.item(r, 0).text(): (
             analytics.heroes_table.item(r, 1).text(),
@@ -172,7 +174,8 @@ def test_epub_analytics_cache_reused_for_same_book(qtbot, main_window, tmp_path)
     assert first is not None
     first.tabs.setCurrentIndex(4)
     first.heroes_edit.setText("Химик")
-    first.heroes_run_button.click()
+    with qtbot.waitSignal(first.heroes_ready, timeout=5000):
+        first.heroes_run_button.click()
     assert first.heroes_table.rowCount() == 2
 
     first.back_button.click()
