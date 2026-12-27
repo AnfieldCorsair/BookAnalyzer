@@ -100,6 +100,7 @@ from .models import (
     sentence_preview,
 )
 from .reading import (
+    READING_IDLE_TIMEOUT_SECONDS,
     DayReadingStats,
     ReadingBookStats,
     ReadingOverview,
@@ -110,6 +111,7 @@ from .reading import (
     daily_reading_stats,
     parse_iso_datetime,
     reading_overview,
+    reading_pause_end,
     reading_series,
 )
 from .search import (
@@ -157,6 +159,7 @@ __all__ = [
     "MAX_FOLDER_FILE_SIZE",
     "MAX_QUOTE_LENGTH",
     "MISSING_SPACE_LABEL",
+    "READING_IDLE_TIMEOUT_SECONDS",
     "SPACE_BEFORE_PUNCT_LABEL",
     "STOP_WORDS",
     "TEXT_SUFFIXES",
@@ -247,6 +250,7 @@ __all__ = [
     "read_book_full",
     "read_book_full_detailed",
     "reading_overview",
+    "reading_pause_end",
     "reading_series",
     "resolve_anchor",
     "rtf_to_text",
