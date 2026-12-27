@@ -35,6 +35,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -45,6 +47,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSlider,
     QSpinBox,
     QSplitter,
@@ -63,8 +66,10 @@ from book_analyzer.core import (
     Annotation,
     BookSearchHit,
     Chapter,
+    PasteFilters,
     ReadingSegment,
     ReadingSession,
+    apply_paste_filters,
     book_id_for_path,
     chapter_groups,
     chapter_spans,
@@ -73,11 +78,14 @@ from book_analyzer.core import (
     create_anchor,
     export_markdown,
     format_reading_time,
+    insert_chapter_block,
     parse_iso_datetime,
     reading_pause_end,
     resolve_anchor,
     search_in_book,
     split_chapters,
+    unique_copy_path,
+    write_book_text,
 )
 from book_analyzer.reading_store import ReadingStore
 from book_analyzer.ui.fonts import ensure_fonts_registered, font_families
@@ -276,6 +284,177 @@ class ChapterProgressBar(QWidget):
                 return
 
 
+_FILTER_SPECS: tuple[tuple[str, str], ...] = (
+    ("join_hyphen_breaks", "Склеивать слова, разорванные переносом с дефисом"),
+    ("collapse_blank_lines", "Схлопывать пустые строки (оставлять не больше одной)"),
+    ("trim_line_ends", "Обрезать пробелы в концах строк"),
+    ("normalize_quotes", "Нормализовать кавычки («…», „…“ и апострофы)"),
+    ("normalize_dashes", "Нормализовать тире и многоточия"),
+)
+
+
+def _paste_filter_checkboxes(
+    filters: PasteFilters, parent: QWidget
+) -> dict[str, QCheckBox]:
+    boxes: dict[str, QCheckBox] = {}
+    for field, label in _FILTER_SPECS:
+        box = QCheckBox(label, parent)
+        box.setChecked(bool(getattr(filters, field)))
+        boxes[field] = box
+    return boxes
+
+
+def _filters_from_checkboxes(boxes: dict[str, QCheckBox]) -> PasteFilters:
+    return PasteFilters(
+        **{field: boxes[field].isChecked() for field, _label in _FILTER_SPECS}
+    )
+
+
+class _PasteCleanupDialog(QDialog):
+    """Галочки очистки для вставки текста из буфера обмена."""
+
+    def __init__(self, filters: PasteFilters, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Вставка с очисткой")
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Текст из буфера обмена будет очищен перед вставкой:"))
+        self._boxes = _paste_filter_checkboxes(filters, self)
+        for box in self._boxes.values():
+            layout.addWidget(box)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Вставить")  # type: ignore[union-attr]
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")  # type: ignore[union-attr]
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def selected_filters(self) -> PasteFilters:
+        return _filters_from_checkboxes(self._boxes)
+
+
+class _AddChapterDialog(QDialog):
+    """Новая глава: заголовок + опциональная вставка из буфера с очисткой."""
+
+    def __init__(
+        self,
+        default_title: str,
+        clipboard_ready: bool,
+        filters: PasteFilters,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Новая глава")
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Заголовок главы:"))
+        self.title_edit = QLineEdit(default_title, self)
+        layout.addWidget(self.title_edit)
+        self.paste_box = QCheckBox(
+            "Вставить текст из буфера обмена (с очисткой)", self
+        )
+        self.paste_box.setChecked(clipboard_ready)
+        layout.addWidget(self.paste_box)
+        layout.addWidget(QLabel("Фильтры очистки:"))
+        self._boxes = _paste_filter_checkboxes(filters, self)
+        for box in self._boxes.values():
+            layout.addWidget(box)
+        self.paste_box.toggled.connect(self._sync_filters_enabled)
+        self._sync_filters_enabled(clipboard_ready)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Добавить")  # type: ignore[union-attr]
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")  # type: ignore[union-attr]
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _sync_filters_enabled(self, enabled: bool) -> None:
+        for box in self._boxes.values():
+            box.setEnabled(enabled)
+
+    def chapter_title(self) -> str:
+        return self.title_edit.text().strip() or "Глава"
+
+    def paste_enabled(self) -> bool:
+        return self.paste_box.isChecked()
+
+    def selected_filters(self) -> PasteFilters:
+        return _filters_from_checkboxes(self._boxes)
+
+
+class _SaveBookDialog(QDialog):
+    """Сохранение правок: в исходный файл или в размеченную копию («ветку»)."""
+
+    def __init__(self, source: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._source = source
+        self.setWindowTitle("Сохранить книгу")
+        layout = QVBoxLayout(self)
+        self.copy_radio = QRadioButton("Как копию с пометкой (оригинал не трогаем)", self)
+        self.copy_radio.setChecked(True)
+        layout.addWidget(self.copy_radio)
+        self.label_edit = QLineEdit(self._default_label(), self)
+        self.label_edit.setPlaceholderText("Пометка ветки, например: редактура 1")
+        layout.addWidget(self.label_edit)
+        self.overwrite_radio = QRadioButton("В исходный файл (перезаписать)", self)
+        layout.addWidget(self.overwrite_radio)
+        self.preview_label = QLabel()
+        layout.addWidget(self.preview_label)
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        layout.addWidget(self.hint_label)
+        self.copy_radio.toggled.connect(lambda _checked=False: self._refresh_preview())
+        self.overwrite_radio.toggled.connect(lambda _checked=False: self._refresh_preview())
+        self.label_edit.textChanged.connect(lambda _text="": self._refresh_preview())
+        self._refresh_preview()
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")  # type: ignore[union-attr]
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")  # type: ignore[union-attr]
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _default_label(self) -> str:
+        counter = 1
+        while True:
+            label = f"правка {counter}"
+            # Имя без суффикса-«(2)»: предлагаем первую свободную пометку.
+            candidate = self._source.with_name(
+                f"{self._source.stem} — {label}{self._source.suffix}"
+            )
+            if not candidate.exists():
+                return label
+            counter += 1
+
+    def _refresh_preview(self) -> None:
+        if self.copy_radio.isChecked():
+            target = unique_copy_path(self._source, self.label_edit.text())
+            self.preview_label.setText(f"Файл: {target.name}")
+            self.hint_label.setText(
+                "Копия рядом с оригиналом; попадёт в библиотеку отдельной карточкой."
+            )
+            self.label_edit.setEnabled(True)
+        else:
+            self.preview_label.setText(f"Файл: {self._source.name}")
+            self.hint_label.setText(
+                "Внимание: хэш книги изменится — закладки по главам и заметки могут сбиться."
+            )
+            self.label_edit.setEnabled(False)
+
+    def selected_mode(self) -> str:
+        return "copy" if self.copy_radio.isChecked() else "overwrite"
+
+    def label_text(self) -> str:
+        return self.label_edit.text()
+
+
 class ReaderWindow(QWidget):
     """Читалка одной книги внутри главного окна (главы — ``core.split_chapters``).
 
@@ -284,6 +463,7 @@ class ReaderWindow(QWidget):
     """
 
     back_requested = Signal()
+    text_saved = Signal(str)  # правки книги записаны в файл (путь) — главное окно перечитает
 
     def __init__(
         self,
@@ -299,6 +479,7 @@ class ReaderWindow(QWidget):
         reading_store: ReadingStore | None = None,
         book_title: str = "",
         book_author: str = "",
+        book_format: str = "",
     ) -> None:
         super().__init__(parent)
         self._config = config
@@ -308,6 +489,7 @@ class ReaderWindow(QWidget):
         # Название/автор из LoadedBook (#25): журнал пишет их, а не имя файла.
         self._book_title = book_title
         self._book_author = book_author
+        self._book_format = book_format
         self._full_text = text
         self._chapter_options = config.chapter_options()
         # EPUB приносит главы готовыми (по spine); .txt режется по настройкам оглавления.
@@ -333,6 +515,9 @@ class ReaderWindow(QWidget):
         )
         self._chapter_ids: list[str] = [c.chapter_id for c in self._chapters]
         self._current_index = 0
+        self._editing = False
+        self._edit_return_index = 0
+        self._edit_return_fraction = 0.0
         self._loading = False
         self._typography_syncing = False
         self._highlight_selections: list[QTextEdit.ExtraSelection] = []
@@ -457,7 +642,7 @@ class ReaderWindow(QWidget):
         toolbar.setContentsMargins(0, 0, 0, 0)
         self.back_button = QPushButton("← Книги")
         self.back_button.setObjectName("backToHomeButton")
-        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.clicked.connect(self._on_back_clicked)
         toolbar.addWidget(self.back_button)
         self.toc_toggle_button = QPushButton("Оглавление")
         self.toc_toggle_button.setObjectName("tocToggleButton")
@@ -527,12 +712,25 @@ class ReaderWindow(QWidget):
         self.annotations_button.setCheckable(True)
         self.annotations_button.toggled.connect(self._set_annotations_pane_visible)
         toolbar.addWidget(self.annotations_button)
+        # Режим редактирования текста (.txt/.md): виден только у редактируемых книг.
+        self.edit_button = QPushButton("Редактировать")
+        self.edit_button.setObjectName("editModeButton")
+        self.edit_button.setToolTip(
+            "Редактировать текст книги: правки, новые главы, вставка из буфера с очисткой"
+        )
+        self.edit_button.setCheckable(True)
+        self.edit_button.setVisible(self._can_edit_text())
+        self.edit_button.toggled.connect(self._set_edit_mode)
+        toolbar.addWidget(self.edit_button)
         right_layout.addWidget(self.toolbar_widget)
 
         self.typography_panel = self._build_typography_panel()
         self.typography_panel.setVisible(False)
         self.typography_button.toggled.connect(self.typography_panel.setVisible)
         right_layout.addWidget(self.typography_panel)
+
+        self.edit_panel = self._build_edit_panel()
+        right_layout.addWidget(self.edit_panel)
 
         # Панель глубокого поиска по всей книге (кнопка «Везде»): совпадения
         # сгруппированы по главам, клик прыгает к точному месту.
@@ -1717,6 +1915,190 @@ class ReaderWindow(QWidget):
         QGuiApplication.clipboard().setText(self._chapter_clipboard_text(chapter))
         self._reader_status(f"Глава «{chapter.title}» скопирована в буфер обмена")
 
+    # --- Редактирование текста книги (.txt/.md) ------------------------------
+    # Режим правок: весь текст одним редактируемым документом. Выход без
+    # сохранения — с подтверждением; сохранение пишет UTF-8 в исходный файл
+    # или в размеченную копию («ветку»), сигнал text_saved перечитывает
+    # книгу в главном окне. EPUB/FB2 — только чтение (кнопка скрыта).
+
+    def _can_edit_text(self) -> bool:
+        return (
+            self._book_format in ("txt", "md")
+            and bool(self._filepath)
+            and Path(self._filepath).is_file()
+        )
+
+    def _config_bool(self, key: str, default: bool) -> bool:
+        value = self._config.get(key)
+        return default if value is None else bool(value)
+
+    def _current_paste_filters(self) -> PasteFilters:
+        return PasteFilters(
+            join_hyphen_breaks=self._config_bool("edit_filter_join_hyphens", True),
+            collapse_blank_lines=self._config_bool(
+                "edit_filter_collapse_blanks", True
+            ),
+            trim_line_ends=self._config_bool("edit_filter_trim", True),
+            normalize_quotes=self._config_bool("edit_filter_quotes", True),
+            normalize_dashes=self._config_bool("edit_filter_dashes", True),
+        )
+
+    def _persist_paste_filters(self, filters: PasteFilters) -> None:
+        self._config.set_many(
+            {
+                "edit_filter_join_hyphens": filters.join_hyphen_breaks,
+                "edit_filter_collapse_blanks": filters.collapse_blank_lines,
+                "edit_filter_trim": filters.trim_line_ends,
+                "edit_filter_quotes": filters.normalize_quotes,
+                "edit_filter_dashes": filters.normalize_dashes,
+            }
+        )
+
+    def _set_edit_mode(self, enabled: bool) -> None:
+        if enabled == self._editing:
+            return
+        if enabled:
+            self._enter_edit_mode()
+        else:
+            self._exit_edit_mode()
+
+    def _enter_edit_mode(self) -> None:
+        if not self._can_edit_text():
+            self.edit_button.blockSignals(True)
+            self.edit_button.setChecked(False)
+            self.edit_button.blockSignals(False)
+            return
+        if self.autoscroll_button.isChecked():
+            self.autoscroll_button.setChecked(False)
+        self._edit_return_index = self._current_index
+        self._edit_return_fraction = self._current_fraction()
+        self._editing = True
+        self._loading = True
+        self.text_area.setPlainText(self._full_text)
+        self.text_area.document().setModified(False)
+        self._loading = False
+        self.text_area.setReadOnly(False)
+        self.toc_toggle_button.setChecked(False)
+        self.edit_panel.setVisible(True)
+        self.text_area.setFocus()
+        self._reader_status(
+            "Режим редактирования: правки сами не сохраняются — кнопка «Сохранить…»"
+        )
+
+    def _confirm_discard_edits(self) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "Редактирование книги",
+            "Закрыть без сохранения? Все правки будут потеряны.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _exit_edit_mode(self) -> bool:
+        """Выйти без сохранения; False — пользователь передумал, остаёмся в правках."""
+        if self.text_area.document().isModified() and not self._confirm_discard_edits():
+            self.edit_button.blockSignals(True)
+            self.edit_button.setChecked(True)
+            self.edit_button.blockSignals(False)
+            return False
+        self._leave_edit_mode()
+        return True
+
+    def _leave_edit_mode(self) -> None:
+        """Технический выход: вернуть чтение, восстановить главу и долю."""
+        self._editing = False
+        self.text_area.setReadOnly(True)
+        self.edit_panel.setVisible(False)
+        self.edit_button.blockSignals(True)
+        self.edit_button.setChecked(False)
+        self.edit_button.blockSignals(False)
+        self.load_chapter(self._edit_return_index, self._edit_return_fraction)
+
+    def _on_back_clicked(self) -> None:
+        if (
+            self._editing
+            and self.text_area.document().isModified()
+            and not self._confirm_discard_edits()
+        ):
+            return
+        self.back_requested.emit()
+
+    def _insert_text_at_cursor(self, text: str) -> None:
+        cursor = self.text_area.textCursor()
+        cursor.insertText(text)
+        self.text_area.setTextCursor(cursor)
+
+    def _paste_from_clipboard_with_filters(self, filters: PasteFilters) -> bool:
+        raw = QGuiApplication.clipboard().text()
+        if not raw.strip():
+            self._reader_status("Буфер обмена пуст — нечего вставлять")
+            return False
+        self._insert_text_at_cursor(apply_paste_filters(raw, filters))
+        return True
+
+    def _paste_from_clipboard_dialog(self) -> None:
+        dialog = _PasteCleanupDialog(self._current_paste_filters(), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            filters = dialog.selected_filters()
+            self._persist_paste_filters(filters)
+            self._paste_from_clipboard_with_filters(filters)
+
+    def _add_chapter_at_cursor(self, title: str, body: str) -> None:
+        cursor = self.text_area.textCursor()
+        new_text, after = insert_chapter_block(
+            self.text_area.toPlainText(),
+            cursor.position(),
+            title.strip() or "Глава",
+            body,
+        )
+        self.text_area.setPlainText(new_text)
+        new_cursor = self.text_area.textCursor()
+        new_cursor.setPosition(after)
+        self.text_area.setTextCursor(new_cursor)
+        self.text_area.document().setModified(True)
+        self.text_area.setFocus()
+
+    def _add_chapter_dialog(self) -> None:
+        clipboard_text = QGuiApplication.clipboard().text()
+        dialog = _AddChapterDialog(
+            f"Глава {len(self._chapters) + 1}",
+            bool(clipboard_text.strip()),
+            self._current_paste_filters(),
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        filters = dialog.selected_filters()
+        self._persist_paste_filters(filters)
+        body = (
+            apply_paste_filters(clipboard_text, filters)
+            if dialog.paste_enabled()
+            else ""
+        )
+        self._add_chapter_at_cursor(dialog.chapter_title(), body)
+
+    def _save_edit_mode(self, mode: str, label: str) -> Path:
+        """Записать правки (overwrite — в файл, иначе — в размеченную копию-«ветку»)."""
+        source = Path(self._filepath or "")
+        target = source if mode == "overwrite" else unique_copy_path(source, label)
+        write_book_text(target, self.text_area.toPlainText())
+        self.text_area.document().setModified(False)
+        self._leave_edit_mode()
+        self.text_saved.emit(str(target))
+        return target
+
+    def _save_dialog(self) -> None:
+        dialog = _SaveBookDialog(Path(self._filepath or ""), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self._save_edit_mode(dialog.selected_mode(), dialog.label_text())
+        except OSError as exc:
+            QMessageBox.critical(
+                self, "Сохранение книги", f"Не удалось сохранить книгу:\n{exc}"
+            )
+
     # --- Прогресс и оставшееся время -------------------------------------------
 
     def _is_continuous(self) -> bool:
@@ -1771,6 +2153,9 @@ class ReaderWindow(QWidget):
     def _on_scroll_changed(self, *_args: object) -> None:
         if self._loading:
             return
+        if getattr(self, "_editing", False):
+            self._note_reading_activity()
+            return  # документ правок — не лента: без материализаций и прогресса
         if self._is_continuous() and self._continuous_built:
             # Ленивая лента: видимая область и её окрестность — с текстом.
             self._materialize_around_viewport()
@@ -1792,6 +2177,8 @@ class ReaderWindow(QWidget):
         self._set_reading_mode("continuous" if checked else "chapters")
 
     def _set_reading_mode(self, mode: str) -> None:
+        if getattr(self, "_editing", False):
+            return  # смену режима во время правок игнорируем
         if mode == self._reading_mode and (
             mode == "chapters" or self._continuous_built
         ):
@@ -2068,6 +2455,33 @@ class ReaderWindow(QWidget):
         self._scroll_block_to_top(target)
         self.text_area.ensureCursorVisible()
 
+    def _build_edit_panel(self) -> QWidget:
+        """Панель режима редактирования (видна только в режиме правок)."""
+        panel = QWidget()
+        panel.setObjectName("readerEditPanel")
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("Редактирование:"))
+        self.edit_paste_button = QPushButton("Вставить из буфера с очисткой…")
+        self.edit_paste_button.setObjectName("editPasteButton")
+        self.edit_paste_button.clicked.connect(self._paste_from_clipboard_dialog)
+        layout.addWidget(self.edit_paste_button)
+        self.edit_add_chapter_button = QPushButton("Добавить главу…")
+        self.edit_add_chapter_button.setObjectName("editAddChapterButton")
+        self.edit_add_chapter_button.clicked.connect(self._add_chapter_dialog)
+        layout.addWidget(self.edit_add_chapter_button)
+        self.edit_save_button = QPushButton("Сохранить…")
+        self.edit_save_button.setObjectName("editSaveButton")
+        self.edit_save_button.clicked.connect(self._save_dialog)
+        layout.addWidget(self.edit_save_button)
+        self.edit_cancel_button = QPushButton("Выйти без сохранения")
+        self.edit_cancel_button.setObjectName("editCancelButton")
+        self.edit_cancel_button.clicked.connect(lambda: self._set_edit_mode(False))
+        layout.addWidget(self.edit_cancel_button)
+        layout.addStretch()
+        panel.setVisible(False)
+        return panel
+
     def _build_typography_panel(self) -> QWidget:
         """Панель «Aa»: шрифт, размер, интервал строк, тема — всё вживую."""
         panel = QWidget()
@@ -2297,6 +2711,8 @@ class ReaderWindow(QWidget):
         В непрерывном режиме документ строится один раз, переход — скролл
         к заголовку главы (+ доля внутри главы из ``yview_pos``).
         """
+        if getattr(self, "_editing", False):
+            return  # в режиме правок документ целый — главы не переключаем
         self._note_reading_chapter(index, yview_pos)
         if index < 0 or index >= len(self._chapters):
             index = 0
@@ -2691,6 +3107,8 @@ class ReaderWindow(QWidget):
 
     def save_bookmark(self) -> bool:
         """Сохранить главу и долю внутри неё (0..1) в конфиг."""
+        if getattr(self, "_editing", False):
+            return False  # позиция «всей книги одним документом» закладке не нужна
         if not self._filepath:
             return False
         chapter_id = ""

@@ -52,6 +52,16 @@ from .chapters import (
     group_micro_chapters,
     split_chapters,
 )
+from .editing import (
+    PasteFilters,
+    apply_paste_filters,
+    insert_chapter_block,
+    labeled_copy_name,
+    normalize_dashes,
+    normalize_quotes,
+    sanitize_branch_label,
+    unique_copy_path,
+)
 from .epub import (
     EpubBook,
     EpubError,
@@ -143,6 +153,7 @@ from .text_io import (
     read_book_bytes,
     read_book_full,
     read_book_full_detailed,
+    write_book_text,
 )
 
 __all__ = [
@@ -188,6 +199,7 @@ __all__ = [
     "LoadedBook",
     "MentionRow",
     "MentionTable",
+    "PasteFilters",
     "ProofreadIssue",
     "ReadingBookStats",
     "ReadingOverview",
@@ -198,6 +210,7 @@ __all__ = [
     "SentenceInfo",
     "TextMatch",
     "WordCount",
+    "apply_paste_filters",
     "basic_stats",
     "book_id_for_bytes",
     "book_id_for_path",
@@ -232,13 +245,17 @@ __all__ = [
     "group_micro_chapters",
     "guess_title",
     "html_to_text",
+    "insert_chapter_block",
     "is_epub_bytes",
     "is_fb2_bytes",
     "is_supported_text_name",
     "iter_book_files",
     "iter_searchable_files",
     "join_chapters_with_spans",
+    "labeled_copy_name",
     "longest_sentences",
+    "normalize_dashes",
+    "normalize_quotes",
     "parse_epub",
     "parse_fb2",
     "parse_iso_datetime",
@@ -255,6 +272,7 @@ __all__ = [
     "resolve_anchor",
     "rtf_to_text",
     "russian_stem",
+    "sanitize_branch_label",
     "search_folder",
     "search_folder_stream",
     "search_in_book",
@@ -266,7 +284,9 @@ __all__ = [
     "split_chapters",
     "title_from_filename",
     "top_words",
+    "unique_copy_path",
     "water_level",
     "water_percentage",
     "write_backup_zip",
+    "write_book_text",
 ]
