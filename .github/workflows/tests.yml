@@ -145,4 +145,19 @@ jobs:
         env:
           PYTHONPATH: src
           QT_QPA_PLATFORM: "offscreen"
-        run: python -m pytest tests/unit -q
+        run: python -m pytest tests/unit -q --junitxml=windows-results.xml
+      # Падения — аннотациями в UI/API: логи джоба не всегда доступны.
+      - name: Annotate test failures
+        if: failure()
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import xml.etree.ElementTree as ET
+
+          tree = ET.parse("windows-results.xml")
+          for testcase in tree.iter("testcase"):
+              for failure in (*testcase.findall("failure"), *testcase.findall("error")):
+                  message = (failure.get("message") or "failure").replace("\n", " ")[:300]
+                  name = f"{testcase.get('classname')}.{testcase.get('name')}"
+                  print(f"::error title={name}::{message}")
+          PYEOF
