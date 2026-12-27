@@ -209,3 +209,45 @@ def test_typography_sliders_do_not_write_config_per_tick(qtbot, loaded_window, m
     assert config.get_book_typography("books/demo.txt")["font_size"] == 20
     document = reader.text_area.document()
     assert document.firstBlock().blockFormat().lineHeight() == pytest.approx(140.0)
+
+
+def test_chapter_at_block_uses_bisect_semantics(qtbot, loaded_window):
+    # rc1-fix-5 (perf #9): bisect по _heading_blocks равен прежнему
+    # линейному проходу на всех позициях, включая до первого заголовка.
+    reader = open_sample_reader(loaded_window)
+    qtbot.addWidget(reader)
+    reader._heading_blocks = [10, 25, 25, 60, 100]
+
+    def linear(block_number):
+        current = 0
+        for index, heading in enumerate(reader._heading_blocks):
+            if heading <= block_number:
+                current = index
+            else:
+                break
+        return current
+
+    for block in range(130):
+        assert reader._chapter_at_block(block) == linear(block)
+
+
+def test_effective_chapter_index_uses_id_dict(qtbot, loaded_window):
+    # rc1-fix-5 (perf #10): индекс по chapter_id — словарь, первое
+    # вхождение при дублях, fallback на сохранённый индекс без id.
+    from book_analyzer.core.annotations import Annotation
+
+    reader = open_sample_reader(loaded_window)
+    qtbot.addWidget(reader)
+    ids = reader._chapter_ids
+    assert reader._chapter_id_to_index[ids[0]] == 0
+    probe = Annotation(
+        book_path="books/demo.txt",
+        chapter_index=99,
+        chapter_id=ids[0],
+        quote="цитата",
+    )
+    assert reader._effective_chapter_index(probe) == 0
+    unknown = Annotation(
+        book_path="books/demo.txt", chapter_index=2, chapter_id="нет-такого", quote="ц"
+    )
+    assert reader._effective_chapter_index(unknown) == 2

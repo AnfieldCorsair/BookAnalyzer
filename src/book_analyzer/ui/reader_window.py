@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from bisect import bisect_right
 from dataclasses import replace as dataclass_replace
 from datetime import datetime
 from pathlib import Path
@@ -221,7 +222,14 @@ def _color_icon(color_key: str) -> QIcon:
 
 
 class ChapterProgressBar(QWidget):
-    """Прогресс книги сегментами по главам; клик по сегменту — переход."""
+    """Прогресс книги сегментами по главам; клик по сегменту — переход.
+
+    Книги с сотнями глав рисуются группами (``chapter_groups``: до 200 глав
+    каждая своя, дальше ≤50 отрезков), иначе сегментов больше, чем пикселей
+    ширины, а границы пересчитывались на каждый тик прокрутки (perf #9).
+    Границы кэшируются по ширине и пересчитываются только при смене весов;
+    клик по группе ведёт в её первую главу.
+    """
 
     chapter_clicked = Signal(int)
 
@@ -230,32 +238,85 @@ class ChapterProgressBar(QWidget):
         self.setObjectName("chapterProgressBar")
         self.setFixedHeight(14)
         self._weights: list[float] = []
+        self._groups: list[tuple[int, int]] = []
+        self._group_starts: list[int] = []
+        self._group_weights: list[float] = []
+        self._weight_prefix: list[float] = [0.0]
+        self._bounds: list[tuple[int, int]] | None = None
+        self._bounds_width = -1
         self._current = 0
         self._fraction = 0.0
 
     def set_progress(
         self, weights: list[float], current: int, fraction: float
     ) -> None:
-        self._weights = [max(0.0, float(w)) for w in weights]
+        new_weights = [max(0.0, float(w)) for w in weights]
+        if new_weights != self._weights:
+            self._weights = new_weights
+            self._rebuild_groups()
         self._current = current
         self._fraction = max(0.0, min(1.0, fraction))
         self.update()
+
+    def _rebuild_groups(self) -> None:
+        self._groups = chapter_groups(len(self._weights)) if self._weights else []
+        self._group_starts = [first for first, _last in self._groups]
+        prefix = [0.0]
+        for weight in self._weights:
+            prefix.append(prefix[-1] + weight)
+        self._weight_prefix = prefix
+        self._group_weights = [
+            prefix[last + 1] - prefix[first] for first, last in self._groups
+        ]
+        self._bounds = None
+        self._bounds_width = -1
 
     @property
     def weights(self) -> list[float]:
         return list(self._weights)
 
+    @property
+    def groups(self) -> list[tuple[int, int]]:
+        return list(self._groups)
+
     def _segment_bounds(self) -> list[tuple[int, int]]:
-        total = sum(self._weights)
-        if total <= 0 or self.width() <= 0:
+        width = self.width()
+        if not self._group_weights or width <= 0:
+            return []
+        if self._bounds is not None and self._bounds_width == width:
+            return self._bounds
+        total = self._weight_prefix[-1]
+        if total <= 0:
             return []
         bounds = []
         x = 0.0
-        for weight in self._weights:
-            end = x + weight / total * self.width()
+        for weight in self._group_weights:
+            end = x + weight / total * width
             bounds.append((round(x), round(end)))
             x = end
+        self._bounds = bounds
+        self._bounds_width = width
         return bounds
+
+    def _current_group(self) -> int:
+        if not self._groups:
+            return -1
+        index = bisect_right(self._group_starts, self._current) - 1
+        return max(0, min(index, len(self._groups) - 1))
+
+    def _group_done_fraction(self, group_index: int) -> float:
+        """Доля прочитанного внутри текущей группы (главы до текущей + доля)."""
+        first, last = self._groups[group_index]
+        group_weight = self._group_weights[group_index]
+        if group_weight <= 0:
+            return self._fraction
+        current = max(first, min(self._current, last))
+        done = (
+            self._weight_prefix[current]
+            - self._weight_prefix[first]
+            + self._fraction * self._weights[current]
+        )
+        return max(0.0, min(1.0, done / group_weight))
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -267,12 +328,13 @@ class ChapterProgressBar(QWidget):
         track = QColor(128, 128, 128, 110)
         fill = QColor("#4a90e2")
         y0 = (self.height() - 6) // 2
+        current_group = self._current_group()
         for index, (x0, x1) in enumerate(bounds):
             painter.fillRect(x0, y0, max(0, x1 - x0), 6, track)
-            if index < self._current:
+            if index < current_group:
                 painter.fillRect(x0, y0, max(0, x1 - x0), 6, fill)
-            elif index == self._current:
-                done = round((x1 - x0) * self._fraction)
+            elif index == current_group:
+                done = round((x1 - x0) * self._group_done_fraction(index))
                 painter.fillRect(x0, y0, done, 6, fill)
             if index < len(bounds) - 1:
                 painter.fillRect(x1 - 1, y0, 1, 6, separator)
@@ -281,12 +343,14 @@ class ChapterProgressBar(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         super().mousePressEvent(event)
         bounds = self._segment_bounds()
+        if not bounds:
+            return
         x = event.position().x()
-        for index, (x0, x1) in enumerate(bounds):
-            if x0 <= x < x1 or (index == len(bounds) - 1 and x == x1):
-                self.chapter_clicked.emit(index)
-                return
-
+        ends = [x1 for _x0, x1 in bounds]
+        index = bisect_right(ends, x)
+        if index >= len(bounds):
+            index = len(bounds) - 1
+        self.chapter_clicked.emit(self._groups[index][0])
 
 _FILTER_SPECS: tuple[tuple[str, str], ...] = (
     ("join_hyphen_breaks", "Склеивать слова, разорванные переносом с дефисом"),
@@ -606,6 +670,12 @@ class ReaderWindow(QWidget):
             else None
         )
         self._chapter_ids: list[str] = [c.chapter_id for c in self._chapters]
+        # Словарь id -> индекс (perf #10): раньше _effective_chapter_index
+        # делал list.index() на каждую аннотацию — O(глав) на заметку.
+        # Первое вхождение выигрывает, как у list.index.
+        self._chapter_id_to_index: dict[str, int] = {}
+        for _index, _chapter_id in enumerate(self._chapter_ids):
+            self._chapter_id_to_index.setdefault(_chapter_id, _index)
         self._current_index = 0
         self._editing = False
         self._edit_return_index = 0
@@ -637,6 +707,9 @@ class ReaderWindow(QWidget):
         self._focus_mode = False
         self._chapter_words = [len(c.content.split()) for c in self._chapters]
         self._total_words = sum(self._chapter_words)
+        # Веса сегментов прогресс-бара не меняются за жизнь окна: раньше
+        # _update_progress пересобирал список на каждый тик прокрутки.
+        self._progress_weights = [float(max(1, w)) for w in self._chapter_words]
         self._chapter_word_offsets: list[int] = []
         _running_offset = 0
         for _chapter_len in self._chapter_words:
@@ -1506,8 +1579,10 @@ class ReaderWindow(QWidget):
         Индекс в аннотации мог устареть при переупорядочивании spine
         при реэкспорте EPUB — устойчивый id находит главу заново.
         """
-        if annotation.chapter_id and annotation.chapter_id in self._chapter_ids:
-            return self._chapter_ids.index(annotation.chapter_id)
+        if annotation.chapter_id:
+            index = self._chapter_id_to_index.get(annotation.chapter_id)
+            if index is not None:
+                return index
         return annotation.chapter_index
 
     def _refresh_annotations_list(self) -> None:
@@ -2255,7 +2330,11 @@ class ReaderWindow(QWidget):
         """Доля прочитанного во всей книге (0..1), по словам глав."""
         if self._total_words <= 0:
             return 0.0
-        before = sum(self._chapter_words[: self._current_index])
+        before = (
+            self._chapter_word_offsets[self._current_index]
+            if 0 <= self._current_index < len(self._chapter_word_offsets)
+            else 0
+        )
         current = self._chapter_words[self._current_index] if self._chapters else 0
         return (before + current * self._current_fraction()) / self._total_words
 
@@ -2268,9 +2347,8 @@ class ReaderWindow(QWidget):
     def _update_progress(self) -> None:
         if not hasattr(self, "progress_bar"):
             return
-        weights = [float(max(1, w)) for w in self._chapter_words]
         self.progress_bar.set_progress(
-            weights, self._current_index, self._current_fraction()
+            self._progress_weights, self._current_index, self._current_fraction()
         )
         minutes = self.remaining_reading_minutes()
         self.remaining_time_label.setText(
@@ -2552,13 +2630,10 @@ class ReaderWindow(QWidget):
         return (start, max(start + 1, end))
 
     def _chapter_at_block(self, block_number: int) -> int:
-        current = 0
-        for index, heading in enumerate(self._heading_blocks):
-            if heading <= block_number:
-                current = index
-            else:
-                break
-        return current
+        # Бинарный поиск по заголовкам (perf #9): линейный проход по всем
+        # главам на каждый тик прокрутки (2299 "глав" на большой книге).
+        index = bisect_right(self._heading_blocks, block_number) - 1
+        return max(0, index)
 
     def _chapter_at_top(self) -> int:
         return self._chapter_at_block(self._top_block_number())
