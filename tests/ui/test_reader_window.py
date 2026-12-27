@@ -113,3 +113,44 @@ def test_toc_groups_micro_chapters(qtbot, main_window):
 
     reader.chapter_list.setCurrentRow(0)
     assert reader.current_chapter_index == 0
+
+
+def test_copy_chapter_to_clipboard(qtbot, loaded_window):
+    """«Копировать главу»: заголовок + тело текущей главы в буфере обмена."""
+    from PySide6.QtGui import QGuiApplication
+
+    reader = loaded_window.open_reader()
+    assert reader is not None
+    qtbot.addWidget(reader)
+    reader.show()
+    reader.load_chapter(1)
+
+    reader._copy_chapter_to_clipboard()
+
+    chapter = reader.chapters[1]
+    expected = f"{chapter.title}\n\n{chapter.content}"
+    if chapter.content.casefold().startswith(chapter.title.casefold()):
+        expected = chapter.content
+    assert QGuiApplication.clipboard().text() == expected
+    assert chapter.content[:40] in QGuiApplication.clipboard().text()
+
+
+def test_copy_selection_to_clipboard(qtbot, loaded_window):
+    """«Копировать» по выделению: фрагмент уходит в буфер как обычный текст."""
+    from PySide6.QtGui import QGuiApplication, QTextCursor
+
+    reader = loaded_window.open_reader()
+    assert reader is not None
+    qtbot.addWidget(reader)
+    reader.show()
+    reader.load_chapter(0)
+
+    plain = reader.text_area.toPlainText()
+    position = plain.index("Химик")
+    cursor = reader.text_area.textCursor()
+    cursor.setPosition(position)
+    cursor.setPosition(position + len("Химик"), QTextCursor.MoveMode.KeepAnchor)
+    reader.text_area.setTextCursor(cursor)
+
+    reader._copy_selection_to_clipboard()
+    assert QGuiApplication.clipboard().text() == "Химик"
