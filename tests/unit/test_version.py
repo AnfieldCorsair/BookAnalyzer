@@ -6,7 +6,7 @@ from pathlib import Path
 import book_analyzer
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED = "1.0.0a7"  # PEP 440: седьмая альфа для 1.0 (= 1.0.0-alpha.6)
+EXPECTED = "1.0.0b1"  # PEP 440: первая бета для 1.0 (= 1.0.0-beta.1)
 
 
 def _pyproject_version() -> str:
@@ -22,7 +22,7 @@ def _pyproject_version() -> str:
         return match.group(1)
 
 
-def test_version_is_1_0_alpha():
+def test_version_is_expected_release():
     assert book_analyzer.__version__ == EXPECTED
 
 
@@ -31,11 +31,17 @@ def test_pyproject_version_matches_package():
 
 
 def _expected_quadruple(version: str) -> tuple[int, int, int, int]:
-    """PEP 440 (1.0.0a7) → Windows-четвёрка (1, 0, 0, 7)."""
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:a(\d+))?", version)
+    """PEP 440 → Windows-четвёрка: aN → N, bN → 10 + N (беты после альф)."""
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:([ab])(\d+))?", version)
     assert match is not None, version
-    major, minor, patch, alpha = match.groups()
-    return int(major), int(minor), int(patch), int(alpha or 0)
+    major, minor, patch, stage, stage_num = match.groups()
+    if stage == "b":
+        fourth = 10 + int(stage_num)
+    elif stage == "a":
+        fourth = int(stage_num)
+    else:
+        fourth = 0
+    return int(major), int(minor), int(patch), fourth
 
 
 def test_version_info_matches_package_and_pyproject():
