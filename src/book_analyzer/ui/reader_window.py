@@ -39,13 +39,13 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QRadioButton,
     QSlider,
@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 from book_analyzer.annotations_store import AnnotationStore
 from book_analyzer.config import ConfigManager
 from book_analyzer.core import (
+    DEFAULT_COLOR,
     HIGHLIGHT_COLOR_LABELS,
     HIGHLIGHT_COLORS,
     MAX_QUOTE_LENGTH,
@@ -453,6 +454,94 @@ class _SaveBookDialog(QDialog):
 
     def label_text(self) -> str:
         return self.label_edit.text()
+
+
+class _AnnotationDialog(QDialog):
+    """Заметка к выделению (#56): цитата только для чтения, текст и цвет.
+
+    Цитата не редактируется: аннотация привязана к тексту книги якорем
+    (prefix/quote/suffix), правка quote ломала бы поиск фрагмента.
+    """
+
+    def __init__(
+        self,
+        *,
+        quote: str,
+        note: str = "",
+        color: str = DEFAULT_COLOR,
+        allow_jump: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Заметка")
+        self._jump_requested = False
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel("Цитата:"))
+        self.quote_edit = QPlainTextEdit(quote)
+        self.quote_edit.setReadOnly(True)
+        self.quote_edit.setMaximumHeight(110)
+        self.quote_edit.setToolTip("Цитата привязана к тексту книги и не меняется")
+        layout.addWidget(self.quote_edit)
+
+        layout.addWidget(QLabel("Текст заметки:"))
+        self.note_edit = QPlainTextEdit(note)
+        self.note_edit.setMinimumHeight(70)
+        layout.addWidget(self.note_edit)
+
+        layout.addWidget(QLabel("Цвет выделения:"))
+        colors_row = QHBoxLayout()
+        self._color_buttons: dict[str, QPushButton] = {}
+        for key in HIGHLIGHT_COLORS:
+            button = QPushButton(HIGHLIGHT_COLOR_LABELS.get(key, key))
+            button.setCheckable(True)
+            button.setIcon(_color_icon(key))
+            button.clicked.connect(
+                lambda _checked=False, k=key: self._select_color(k)
+            )
+            self._color_buttons[key] = button
+            colors_row.addWidget(button)
+        self._select_color(color if color in HIGHLIGHT_COLORS else DEFAULT_COLOR)
+        layout.addLayout(colors_row)
+
+        if allow_jump:
+            jump_row = QHBoxLayout()
+            jump_row.addStretch(1)
+            jump_button = QPushButton("Перейти к цитате")
+            jump_button.clicked.connect(self._on_jump_clicked)
+            jump_row.addWidget(jump_button)
+            layout.addLayout(jump_row)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")  # type: ignore[union-attr]
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")  # type: ignore[union-attr]
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _select_color(self, key: str) -> None:
+        for name, button in self._color_buttons.items():
+            button.setChecked(name == key)
+
+    def _on_jump_clicked(self) -> None:
+        self._jump_requested = True
+        self.accept()
+
+    @property
+    def jump_requested(self) -> bool:
+        """True, если диалог закрыли кнопкой «Перейти к цитате»."""
+        return self._jump_requested
+
+    def note_text(self) -> str:
+        return self.note_edit.toPlainText()
+
+    def color_key(self) -> str:
+        for name, button in self._color_buttons.items():
+            if button.isChecked():
+                return name
+        return DEFAULT_COLOR
 
 
 class ReaderWindow(QWidget):
@@ -1776,12 +1865,30 @@ class ReaderWindow(QWidget):
             return None
         return self._annotations.get(str(item.data(Qt.ItemDataRole.UserRole)))
 
-    def _edit_annotation(self, annotation: Annotation) -> None:
-        text, ok = QInputDialog.getMultiLineText(
-            self, "Заметка", "Текст заметки:", annotation.note
+    def _prompt_annotation(
+        self, *, quote: str, note: str, color: str, allow_jump: bool
+    ) -> tuple[str, str, bool] | None:
+        """Диалог заметки (#56); None — отмена. Возвращает (текст, цвет, прыжок)."""
+        dialog = _AnnotationDialog(
+            quote=quote, note=note, color=color, allow_jump=allow_jump, parent=self
         )
-        if ok:
-            self.update_annotation(annotation.id, note=text)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.note_text(), dialog.color_key(), dialog.jump_requested
+
+    def _edit_annotation(self, annotation: Annotation) -> None:
+        result = self._prompt_annotation(
+            quote=annotation.quote,
+            note=annotation.note,
+            color=annotation.color,
+            allow_jump=True,
+        )
+        if result is None:
+            return
+        note, color, jump = result
+        self.update_annotation(annotation.id, note=note, color=color)
+        if jump:
+            self.jump_to_annotation(annotation.id)
 
     def _edit_selected_annotation(self) -> None:
         annotation = self._selected_annotation_from_list()
@@ -1873,9 +1980,24 @@ class ReaderWindow(QWidget):
         menu.exec(self.text_area.viewport().mapToGlobal(pos))
 
     def _create_note_from_selection(self) -> None:
-        text, ok = QInputDialog.getMultiLineText(self, "Заметка", "Текст заметки:")
-        if ok:
-            self.create_annotation_from_selection(note=text)
+        known_ids = {item.id for item in self.annotations_for_book()}
+        annotation = self.create_annotation_from_selection()
+        if annotation is None:
+            return
+        result = self._prompt_annotation(
+            quote=annotation.quote,
+            note=annotation.note,
+            color=annotation.color,
+            allow_jump=False,
+        )
+        if result is None:
+            # Отмена — как раньше с голым полем ввода: не создаём ничего.
+            # Но существовавшее выделение (дубль) при этом не трогаем.
+            if annotation.id not in known_ids:
+                self.remove_annotation(annotation.id)
+            return
+        note, color, _jump = result
+        self.update_annotation(annotation.id, note=note, color=color)
 
     # --- Копирование в буфер обмена -------------------------------------------
 

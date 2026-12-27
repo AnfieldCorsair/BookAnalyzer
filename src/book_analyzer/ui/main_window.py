@@ -23,6 +23,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -82,6 +83,7 @@ _PLACEHOLDER_COLORS = ("#5b7553", "#7a5c48", "#4f6d7a", "#6d5a7a", "#7a6a3f", "#
 # Сколько окон аналитики держим в кэше (LRU): пересчёт вкладок дороже памяти.
 MAX_CACHED_ANALYTICS = 3
 from book_analyzer.ui.analytics_window import AnalyticsWindow
+from book_analyzer.ui.book_properties_dialog import BookPropertiesDialog
 from book_analyzer.ui.collection_manager import CollectionManagerDialog
 from book_analyzer.ui.folder_search_window import FolderSearchWindow
 from book_analyzer.ui.fonts import ensure_fonts_registered
@@ -640,6 +642,7 @@ class MainWindow(QMainWindow):
             )
             merged = self._library.upsert(record, cover_data=cover_data)
             self._cover_pixmaps.pop(merged.cover, None)
+            self._cover_pixmaps.pop(merged.custom_cover, None)
             if self._library.last_save_error:
                 self.statusBar().showMessage(
                     f"Библиотека не сохранена: {self._library.last_save_error}", 8000
@@ -657,6 +660,7 @@ class MainWindow(QMainWindow):
             keys.add(record.path)
             self._library.remove(record.book_id)
             self._cover_pixmaps.pop(record.cover, None)
+            self._cover_pixmaps.pop(record.custom_cover, None)
         recent = self._config.get("recent_books")
         remaining = (
             [p for p in recent if p not in keys] if isinstance(recent, list) else []
@@ -736,7 +740,7 @@ class MainWindow(QMainWindow):
         """Диалог перепривязки: авто-подбор по хэшу, иначе ручной выбор файла."""
         if self._find_and_relink_missing(record):
             self.statusBar().showMessage(
-                f"Книга снова найдена: {record.title}", 5000
+                f"Книга снова найдена: {record.display_title}", 5000
             )
             return
         start_dir = (
@@ -753,7 +757,7 @@ class MainWindow(QMainWindow):
             return
         if self.relink_missing_book(record, path):
             self.statusBar().showMessage(
-                f"Книга снова найдена: {record.title}", 5000
+                f"Книга снова найдена: {record.display_title}", 5000
             )
         else:
             QMessageBox.warning(
@@ -764,12 +768,22 @@ class MainWindow(QMainWindow):
             )
 
     def _cover_pixmap(self, record: BookRecord) -> QPixmap | None:
-        if not record.cover:
+        """Пиксмап показываемой обложки: своя (custom) поверх встроенной."""
+        name = record.effective_cover
+        if not name:
             return None
-        if record.cover not in self._cover_pixmaps:
-            path = self._library.cover_path(record)
+        path = self._library.custom_cover_path(record) or self._library.cover_path(record)
+        return self._pixmap_for_cover_name(name, path)
+
+    def _pixmap_for_cover_name(
+        self, name: str, path: Path | None
+    ) -> QPixmap | None:
+        """Кэшированный пиксмап файла обложки (None — файла нет/битый)."""
+        if not name:
+            return None
+        if name not in self._cover_pixmaps:
             pixmap = QPixmap(str(path)) if path else QPixmap()
-            self._cover_pixmaps[record.cover] = (
+            self._cover_pixmaps[name] = (
                 None
                 if pixmap.isNull()
                 else pixmap.scaled(
@@ -779,7 +793,7 @@ class MainWindow(QMainWindow):
                     Qt.TransformationMode.SmoothTransformation,
                 )
             )
-        return self._cover_pixmaps[record.cover]
+        return self._cover_pixmaps[name]
 
     def _placeholder_cover(self, record: BookRecord) -> QPixmap:
         """Сгенерированная обложка без встроенной: автор, название, формат.
@@ -800,7 +814,7 @@ class MainWindow(QMainWindow):
             painter.drawRect(10, 4, 81, 127)
             inner = pixmap.rect().adjusted(14, 6, -6, -6)
             # Автор сверху мелким шрифтом.
-            author = record.author.strip()
+            author = record.display_author.strip()
             if author:
                 font = QFont(painter.font())
                 font.setPointSize(9)
@@ -815,7 +829,7 @@ class MainWindow(QMainWindow):
                 )
                 painter.drawLine(24, 24, 72, 24)
             # Название по центру с переносом по ширине.
-            title = record.title.strip() or Path(record.path).stem
+            title = record.display_title.strip() or Path(record.path).stem
             size = 16 if len(title) <= 18 else 13 if len(title) <= 36 else 11
             font = QFont(painter.font())
             font.setPointSize(size)
@@ -866,9 +880,9 @@ class MainWindow(QMainWindow):
         return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
 
     def _library_item_text(self, record: BookRecord) -> str:
-        lines = [self._elided(record.title or Path(record.path).name)]
-        if record.author:
-            lines.append(self._elided(record.author))
+        lines = [self._elided(record.display_title or Path(record.path).name)]
+        if record.display_author:
+            lines.append(self._elided(record.display_author))
         bookmark = self._config.get_bookmark(record.path)
         if bookmark:
             try:
@@ -1189,13 +1203,18 @@ class MainWindow(QMainWindow):
         books = self._library.list_books()
         covers: dict[str, bytes] = {}
         for record in books:
-            cover_path = self._library.cover_path(record)
-            if cover_path is None:
-                continue
-            try:
-                covers[cover_path.name] = cover_path.read_bytes()
-            except OSError as exc:
-                logger.warning("Обложка %s не прочитана для бэкапа: %s", cover_path, exc)
+            for cover_path in (
+                self._library.cover_path(record),
+                self._library.custom_cover_path(record),
+            ):
+                if cover_path is None:
+                    continue
+                try:
+                    covers[cover_path.name] = cover_path.read_bytes()
+                except OSError as exc:
+                    logger.warning(
+                        "Обложка %s не прочитана для бэкапа: %s", cover_path, exc
+                    )
         annotations = AnnotationStore(self._config.annotations_path).all()
         config_meta: dict[str, object] = {}
         for key in self._BACKUP_CONFIG_META_KEYS:
@@ -1497,7 +1516,7 @@ class MainWindow(QMainWindow):
         record: BookRecord, query: str, extra_haystacks: dict[str, str]
     ) -> bool:
         """Найти ли карточку запросом: метаданные + заметки + журнал чтения."""
-        if query in f"{record.title} {record.author} {record.path}".casefold():
+        if query in f"{record.display_title} {record.title} {record.display_author} {record.author} {record.path}".casefold():
             return True
         extra = extra_haystacks.get(record.book_id, "")
         if record.path:
@@ -1544,8 +1563,8 @@ class MainWindow(QMainWindow):
                 "\n".join(
                     p
                     for p in (
-                        record.title,
-                        record.author,
+                        record.display_title,
+                        record.display_author,
                         f"Коллекция: {record.collection}" if record.collection else "",
                         record.path,
                     )
@@ -1592,6 +1611,9 @@ class MainWindow(QMainWindow):
             relink_action = menu.addAction("Перепривязать…")
         if record is not None and record.collection:
             clear_collection_action = menu.addAction("Убрать из коллекции")
+        properties_action = None
+        if record is not None:
+            properties_action = menu.addAction("Свойства…")
         menu.addSeparator()
         remove_action = menu.addAction("Убрать из библиотеки")
         chosen = menu.exec(self.recent_books_list.viewport().mapToGlobal(position))
@@ -1617,8 +1639,56 @@ class MainWindow(QMainWindow):
         elif relink_action is not None and chosen is relink_action:
             assert record is not None
             self._on_relink_book(record)
+        elif properties_action is not None and chosen is properties_action:
+            assert record is not None
+            self._edit_book_properties(record)
         elif chosen is remove_action:
             self.remove_from_library(path)
+
+    def _edit_book_properties(self, record: BookRecord) -> None:
+        """Диалог свойств книги: свои название/автор/обложка (#56)."""
+        dialog = BookPropertiesDialog(
+            record,
+            self._cover_pixmap(record),
+            self._pixmap_for_cover_name(
+                record.cover, self._library.cover_path(record)
+            ),
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        book_id = record.book_id
+        self._library.set_custom_title(book_id, dialog.custom_title())
+        self._library.set_custom_author(book_id, dialog.custom_author())
+        action, pending = dialog.cover_action()
+        cover_failed = False
+        if action == "set" and pending is not None:
+            cover_failed = (
+                self._library.set_custom_cover(book_id, pending[0], pending[1])
+                is None
+            )
+        elif action == "clear":
+            self._library.clear_custom_cover(book_id)
+        for name in (record.cover, record.custom_cover):
+            self._cover_pixmaps.pop(name, None)
+        updated = self._library.get(book_id)
+        if updated is not None:
+            self._cover_pixmaps.pop(updated.effective_cover, None)
+        self._refresh_recent_books()
+        shown_title = (updated or record).display_title
+        if self._library.last_save_error:
+            self.statusBar().showMessage(
+                f"Библиотека не сохранена: {self._library.last_save_error}", 8000
+            )
+        elif cover_failed:
+            self.statusBar().showMessage(
+                "Обложка не сохранена: неподходящий формат или слишком большой файл",
+                8000,
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Свойства книги «{shown_title}» сохранены", 5000
+            )
 
     def library_books(self, order: str = "recent") -> list[BookRecord]:
         """Записи библиотеки в порядке сортировки (свежие — первыми)."""
@@ -1817,7 +1887,7 @@ class MainWindow(QMainWindow):
         goal = 20 if raw_goal is None else int(raw_goal)
         window.refresh(
             self._reading_store.list_sessions(),
-            {record.book_id: record.title for record in self._library.list_books()},
+            {record.book_id: record.display_title for record in self._library.list_books()},
             goal_minutes=goal,
         )
         self._stack.setCurrentWidget(window)
