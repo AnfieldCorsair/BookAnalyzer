@@ -652,3 +652,38 @@ def test_rtf_picture_marker():
     assert "[изображение]" in doc.text.splitlines()
     assert "Text after picture" in doc.text
     assert "89504e47" not in doc.text  # hex-данные картинки не текст
+
+
+def test_search_book_page_single_pass_total_spans_and_lines():
+    # rc1-fix-3 (P0-6): одна страница одним проходом — окно, точный итог
+    # и разрешённые спаны; повторная страница с кэша спаны не пересчитывает.
+    from book_analyzer.core import chapter_spans, search_book_page
+
+    text = "Глава 1\nальфа\nбета альфа\nГлава 2\nальфа альфа\nхвост"
+    chapters = [
+        Chapter("Глава 1", "альфа\nбета альфа"),
+        Chapter("Глава 2", "альфа альфа\nхвост"),
+    ]
+    page = search_book_page(text, chapters, "альфа", limit=2)
+    assert page.total == 4
+    assert [h.offset for h in page.hits] == [8, 19]
+    assert [h.line_no for h in page.hits] == [2, 3]
+    assert [h.chapter_index for h in page.hits] == [0, 0]
+    expected_spans = tuple(chapter_spans(text, chapters))
+    assert page.spans == expected_spans
+
+    # Вторая страница: спаны переданы из первой — результат тот же, а
+    # подстрочный пересчёт не нужен (spans приняты как есть).
+    page2 = search_book_page(
+        text, chapters, "альфа", limit=2, offset=2, spans=page.spans
+    )
+    assert page2.total == 4
+    assert [h.line_no for h in page2.hits] == [5, 5]
+    assert [h.chapter_index for h in page2.hits] == [1, 1]
+    assert page2.spans == page.spans
+
+    # Совпадение на границе offset=0 и пустой запрос.
+    first = search_book_page(text, chapters, "альфа", limit=1)
+    assert first.hits[0].line_no == 2
+    with pytest.raises(ValueError):
+        search_book_page(text, chapters, "  ")
