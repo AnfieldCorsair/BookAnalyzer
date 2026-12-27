@@ -22,7 +22,11 @@ def test_load_fb2_book_into_reader_and_library(main_window, tmp_path):
     reader = main_window.open_reader()
 
     assert reader is not None
-    assert [c.title for c in reader.chapters] == ["Глава 1", "Подраздел", "Глава вторая"]  # #20: вложенная секция — своя глава
+    assert [c.title for c in reader.chapters] == [
+        "Глава 1",
+        "Подраздел",
+        "Глава вторая",
+    ]  # #20: вложенная секция — своя глава
     assert "Химик сказал" in reader.chapters[0].content
 
     record = main_window.library_books()[0]

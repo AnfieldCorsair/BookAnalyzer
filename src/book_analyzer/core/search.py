@@ -193,9 +193,7 @@ def count_in_book(
     whole_word: bool = False,
 ) -> int:
     """Точное число совпадений запроса в книге без материализации сниппетов."""
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
+    pattern = _compile_pattern(query, case_sensitive=case_sensitive, whole_word=whole_word)
     return sum(1 for _ in pattern.finditer(text))
 
 
@@ -216,9 +214,7 @@ def chapter_spans(text: str, chapters: Sequence[Chapter]) -> list[tuple[int, int
         content = chapter.content
         start = text.find(content, cursor) if content else -1
         if start == -1 and content:  # напр., CRLF против \n в склейке split_chapters
-            first_line = next(
-                (line for line in content.splitlines() if line.strip()), ""
-            )
+            first_line = next((line for line in content.splitlines() if line.strip()), "")
             if first_line:
                 at = text.find(first_line, cursor)
                 if at != -1:
@@ -256,9 +252,7 @@ def search_in_text(
     limit: int | None = None,
 ) -> list[TextMatch]:
     """Все вхождения ``query`` в плоском тексте (по умолчанию без учёта регистра)."""
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
+    pattern = _compile_pattern(query, case_sensitive=case_sensitive, whole_word=whole_word)
     cap = limit if limit is not None else 1 << 62
     matches, _ = _find_in_text(text, pattern, context, cap)
     return matches
@@ -285,9 +279,7 @@ def search_book_page(
     проходом по переносу между соседними совпадениями (эквивалентно bisect
     по списку стартов строк, но без материализации списка на весь текст).
     """
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
+    pattern = _compile_pattern(query, case_sensitive=case_sensitive, whole_word=whole_word)
     cap = limit if limit is not None else 1 << 62
     matches, total = _find_in_text(text, pattern, context, cap, skip=offset)
     if spans is not None and chapters and len(spans) == len(chapters):
@@ -350,6 +342,7 @@ def search_in_book(
         ).hits
     )
 
+
 def _document_hits(
     doc: ExtractedDocument,
     file_path: str,
@@ -364,6 +357,7 @@ def _document_hits(
         # означает «заголовков не нашлось» — тогда главу не приписываем.
         split = split_chapters(doc.text, chapter_keyword)
         chapters = split if len(split) > 1 else None
+    spans: list[tuple[int, int]] | None
     if doc.chapter_spans and chapters and len(doc.chapter_spans) == len(chapters):
         spans = list(doc.chapter_spans)  # построены при извлечении (#21)
     else:
@@ -401,9 +395,7 @@ def search_in_document(
     limit: int | None = None,
 ) -> list[SearchHit]:
     """Совпадения в извлечённом документе (одном файле)."""
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
+    pattern = _compile_pattern(query, case_sensitive=case_sensitive, whole_word=whole_word)
     cap = limit if limit is not None else 1 << 62
     hits, _ = _document_hits(doc, file_path, pattern, context, cap, chapter_keyword)
     return hits
@@ -460,9 +452,7 @@ def _stream_file_hits(
                 # Проба без последних байтов: полный чанк может обрываться
                 # посреди многобайтового символа, и детектор тогда ошибается.
                 # (Короткий финальный чанк не обрывается — проба целиком.)
-                sample = (
-                    raw[:-32] if len(raw) >= _STREAM_CHUNK_BYTES else raw
-                )
+                sample = raw[:-32] if len(raw) >= _STREAM_CHUNK_BYTES else raw
                 encoding = detect_encoding(sample) if raw else "utf-8"
                 decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
             chunk = decoder.decode(raw, final=done)
@@ -483,14 +473,10 @@ def _stream_file_hits(
                             file_path=file_path,
                             format=fmt,
                             offset=start,
-                            line_no=line_base
-                            + window.count("\n", 0, match.start())
-                            + 1,
+                            line_no=line_base + window.count("\n", 0, match.start()) + 1,
                             chapter_index=None,
                             chapter_title="",
-                            snippet=_make_snippet(
-                                window, match.start(), match.end(), context
-                            ),
+                            snippet=_make_snippet(window, match.start(), match.end(), context),
                             matched=match.group(),
                         )
                     )
@@ -532,9 +518,7 @@ def search_folder_stream(
     ``cancel_check`` (если задан) опрашивается между файлами и кусками:
     ``True`` останавливает проход, итог помечается ``cancelled``.
     """
-    pattern = _compile_pattern(
-        query, case_sensitive=case_sensitive, whole_word=whole_word
-    )
+    pattern = _compile_pattern(query, case_sensitive=case_sensitive, whole_word=whole_word)
     hits: list[SearchHit] = []
     file_counts: dict[str, int] = {}
     errors: list[tuple[str, str]] = []
@@ -584,9 +568,7 @@ def search_folder_stream(
             file_counts[path_str] = found
         hits.extend(file_hits)
         total_matches += found
-        yield FolderFileResult(
-            path_str, hits=tuple(file_hits), count=found, searched=True
-        )
+        yield FolderFileResult(path_str, hits=tuple(file_hits), count=found, searched=True)
         if cancel_check is not None and cancel_check():
             cancelled = True
             break

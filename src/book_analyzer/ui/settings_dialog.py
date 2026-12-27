@@ -58,9 +58,7 @@ FONTS = [
 class SettingsDialog(QDialog):
     """Диалог настроек; ``save_and_apply()`` пишет в конфиг и закрывает диалог."""
 
-    def __init__(
-        self, config: ConfigManager, parent: QWidget | None = None
-    ) -> None:
+    def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._config = config
         ensure_fonts_registered(config)
@@ -82,9 +80,9 @@ class SettingsDialog(QDialog):
         # Фон скролл-области — в цвет темы: QSS красит только сам QDialog,
         # а вложенные виджеты рисуются системной палитрой (светлой) —
         # светлые подписи темы тонули на белом фоне контента.
-        theme_bg = DEFAULT_THEMES[
-            resolve_theme(str(config.get("current_theme") or "Dark"))
-        ]["bg_main"]
+        theme_bg = DEFAULT_THEMES[resolve_theme(str(config.get("current_theme") or "Dark"))][
+            "bg_main"
+        ]
         for styled in (content, scroll.viewport()):
             styled.setAutoFillBackground(True)
             palette = styled.palette()
@@ -189,9 +187,7 @@ class SettingsDialog(QDialog):
             "Размер шрифта всего интерфейса приложения; 0 — системный размер"
         )
         try:
-            self.interface_font_size_spin.setValue(
-                int(config.get("interface_font_size") or 0)
-            )
+            self.interface_font_size_spin.setValue(int(config.get("interface_font_size") or 0))
         except (TypeError, ValueError):
             self.interface_font_size_spin.setValue(0)
         form.addRow("Размер интерфейса:", self.interface_font_size_spin)
@@ -220,8 +216,7 @@ class SettingsDialog(QDialog):
                 edit.setKeySequence(QKeySequence(bound[0]))
             edit.setToolTip(
                 "Основная последовательность действия; пустое поле отключает "
-                "действие. По умолчанию: "
-                + ", ".join(READER_SHORTCUT_DEFAULTS[action])
+                "действие. По умолчанию: " + ", ".join(READER_SHORTCUT_DEFAULTS[action])
             )
             shortcuts_form.addRow(f"{label}:", edit)
             self.shortcut_edits[action] = edit
@@ -292,9 +287,7 @@ class SettingsDialog(QDialog):
         """Действие → [последовательность] или [] при пустом редакторе."""
         collected: dict[str, list[str]] = {}
         for action, edit in self.shortcut_edits.items():
-            text = edit.keySequence().toString(
-                QKeySequence.SequenceFormat.PortableText
-            )
+            text = edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
             collected[action] = [text] if text else []
         return collected
 

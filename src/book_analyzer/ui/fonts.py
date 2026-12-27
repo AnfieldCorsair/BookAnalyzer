@@ -44,9 +44,7 @@ def iter_font_files(directory: Path) -> list[Path]:
     if not directory.is_dir():
         return []
     return sorted(
-        p
-        for p in directory.iterdir()
-        if p.is_file() and p.suffix.lower() in FONT_EXTENSIONS
+        p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in FONT_EXTENSIONS
     )
 
 
@@ -123,9 +121,7 @@ def font_families() -> list[str]:
     seen: dict[str, str] = {}
     for family in QFontDatabase.families():
         seen.setdefault(family.casefold(), family)
-    bundled = [
-        seen[key.casefold()] for key in BUNDLED_FAMILIES if key.casefold() in seen
-    ]
+    bundled = [seen[key.casefold()] for key in BUNDLED_FAMILIES if key.casefold() in seen]
     rest = sorted(
         (name for key, name in seen.items() if key not in {b.casefold() for b in bundled}),
         key=str.casefold,
@@ -140,9 +136,7 @@ def set_combo_font_previews(combo: QComboBox) -> None:
     и отсутствие кириллицы (квадраты/подмены) до выбора.
     """
     for index in range(combo.count()):
-        combo.setItemData(
-            index, QFont(combo.itemText(index)), Qt.ItemDataRole.FontRole
-        )
+        combo.setItemData(index, QFont(combo.itemText(index)), Qt.ItemDataRole.FontRole)
 
 
 # Пробники кириллицы в cmap: по одной букве верхнего и нижнего регистра.

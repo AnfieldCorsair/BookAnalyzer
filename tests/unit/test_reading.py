@@ -26,9 +26,7 @@ def _iso(day: date, hour: int = 10, minute: int = 0) -> str:
 
 
 def _seg(day: date, start_min: int, dur_min: int, chapter: int, w_from: int, w_to: int):
-    start = datetime.combine(day, time(10, 0), tzinfo=timezone.utc) + timedelta(
-        minutes=start_min
-    )
+    start = datetime.combine(day, time(10, 0), tzinfo=timezone.utc) + timedelta(minutes=start_min)
     return ReadingSegment(
         chapter_index=chapter,
         started_at=start.isoformat(),
@@ -295,10 +293,6 @@ def test_reading_pause_end_caps_idle_tail():
     assert reading_pause_end(last, soon) == soon
     # Простой длиннее тайм-аута: конец — last + тайм-аут, хвост не засчитываем.
     later = last + timedelta(minutes=30)
-    assert reading_pause_end(last, later) == last + timedelta(
-        seconds=READING_IDLE_TIMEOUT_SECONDS
-    )
+    assert reading_pause_end(last, later) == last + timedelta(seconds=READING_IDLE_TIMEOUT_SECONDS)
     # Кастомный тайм-аут.
-    assert reading_pause_end(last, later, timeout_seconds=60) == last + timedelta(
-        seconds=60
-    )
+    assert reading_pause_end(last, later, timeout_seconds=60) == last + timedelta(seconds=60)

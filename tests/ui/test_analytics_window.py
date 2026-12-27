@@ -69,9 +69,7 @@ def test_heroes_tab_dynamic_columns(qtbot, loaded_window):
         for i in range(window.heroes_table.columnCount())
     ]
     assert headers == ["Глава", "Химик", "Сигнал"]
-    assert window.heroes_table.rowCount() == len(
-        [c for c in window._chapters]
-    )
+    assert window.heroes_table.rowCount() == len([c for c in window._chapters])
     # Глава 2: Химик×1, сигнал×3 (морфология по умолчанию: «Сигнала» + 2 голых).
     rows = {
         window.heroes_table.item(r, 0).text(): (

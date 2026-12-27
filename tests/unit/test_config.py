@@ -73,6 +73,8 @@ def test_default_config_path_per_platform(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Path.home() на Windows читает USERPROFILE, а не HOME
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     assert default_config_path() == (
         tmp_path / "home" / "Library" / "Application Support" / "BookAnalyzer" / "config.json"
     )
@@ -181,9 +183,7 @@ def test_corrupt_bookmark_entry_ignored(tmp_path):
     # Hardening (бета): битый тип записи закладки — как «закладки нет»,
     # вызывающие делают bookmark.get(...) и не должны падать.
     path = tmp_path / "config.json"
-    path.write_text(
-        json.dumps({"bookmarks": {"/x.txt": "oops", "/y.txt": 42}}), encoding="utf-8"
-    )
+    path.write_text(json.dumps({"bookmarks": {"/x.txt": "oops", "/y.txt": 42}}), encoding="utf-8")
     manager = ConfigManager(path)
     assert manager.get_bookmark("/x.txt") is None
     assert manager.get_bookmark("/y.txt") is None
@@ -193,9 +193,7 @@ def test_old_minimal_config_upgrades_with_defaults(tmp_path):
     # Апгрейд: конфиг старой версии (только legacy-ключи) — значения
     # пользователя целы, недостающие ключи заполнены дефолтами.
     path = tmp_path / "config.json"
-    path.write_text(
-        json.dumps({"keyword": "chapter, part", "font_size": 20}), encoding="utf-8"
-    )
+    path.write_text(json.dumps({"keyword": "chapter, part", "font_size": 20}), encoding="utf-8")
     manager = ConfigManager(path)
     assert manager.get_keywords() == ["chapter", "part"]  # legacy-строка мигрировала
     assert manager.get("font_size") == 20  # пользовательское значение сохранено

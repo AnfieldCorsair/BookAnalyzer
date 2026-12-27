@@ -150,9 +150,7 @@ def test_duplicate_selection_returns_existing(qtbot, loaded_window):
     assert again.note == "дописать заметку"
 
 
-def test_too_long_selection_rejected_with_warning(
-    qtbot, loaded_window, monkeypatch
-):
+def test_too_long_selection_rejected_with_warning(qtbot, loaded_window, monkeypatch):
     warnings = []
     monkeypatch.setattr(
         QMessageBox,
@@ -199,9 +197,7 @@ def test_delete_from_pane_asks_confirmation(qtbot, loaded_window, monkeypatch):
     assert reader.undo_annotation_button.isEnabled()  # удаление отменяемо
 
 
-def test_context_menu_russian_colors_and_confirmed_delete(
-    qtbot, loaded_window, monkeypatch
-):
+def test_context_menu_russian_colors_and_confirmed_delete(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -296,9 +292,7 @@ def test_annotations_search_filters_list(qtbot, loaded_window):
     assert reader.annotations_list.count() == 2
 
 
-def test_jump_in_continuous_mode_does_not_reload(
-    qtbot, loaded_window, monkeypatch
-):
+def test_jump_in_continuous_mode_does_not_reload(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -320,9 +314,7 @@ def test_jump_in_continuous_mode_does_not_reload(
     assert reader.text_area.textCursor().selectedText() == "Химик"
 
 
-def test_resolve_anchor_cached_between_applies(
-    qtbot, loaded_window, monkeypatch
-):
+def test_resolve_anchor_cached_between_applies(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -341,9 +333,7 @@ def test_resolve_anchor_cached_between_applies(
     assert len(calls) <= 1
 
 
-def test_export_to_unwritable_path_warns(
-    qtbot, loaded_window, monkeypatch, tmp_path
-):
+def test_export_to_unwritable_path_warns(qtbot, loaded_window, monkeypatch, tmp_path):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -413,9 +403,7 @@ def test_save_failure_warns_user(qtbot, loaded_window, monkeypatch):
     assert warnings and "Заметки не сохранены" in warnings[0][1]
 
 
-def test_save_failure_warns_on_update_and_remove(
-    qtbot, loaded_window, monkeypatch
-):
+def test_save_failure_warns_on_update_and_remove(qtbot, loaded_window, monkeypatch):
     reader = open_sample_reader(loaded_window)
     reader.load_chapter(1)
     select_quote(reader, 1, "Химик")
@@ -439,9 +427,7 @@ def test_save_failure_warns_on_update_and_remove(
     assert titles.count("Заметки не сохранены") == 2
 
 
-def test_chapter_text_not_tinted_by_cursor_format_after_annotation(
-    qtbot, loaded_window
-):
+def test_chapter_text_not_tinted_by_cursor_format_after_annotation(qtbot, loaded_window):
     # Регрессия: setPlainText наследовал char-формат курсора — после
     # зелёного выделения следующая глава заливалась его фоном целиком,
     # а в непрерывном режиме зеленела вся лента.
@@ -467,11 +453,7 @@ def test_chapter_text_not_tinted_by_cursor_format_after_annotation(
     assert bg_style_at(5) == Qt.BrushStyle.NoBrush  # чужая глава чистая
 
     reader.load_chapter(1)
-    start = (
-        len(reader.chapters[1].title)
-        + 2
-        + reader.chapters[1].content.index("Химик")
-    )
+    start = len(reader.chapters[1].title) + 2 + reader.chapters[1].content.index("Химик")
     assert bg_style_at(0) == Qt.BrushStyle.NoBrush  # заголовок не красится
     assert bg_style_at(start + 1) != Qt.BrushStyle.NoBrush  # а само слово — да
 

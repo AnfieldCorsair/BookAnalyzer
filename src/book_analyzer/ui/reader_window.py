@@ -247,9 +247,7 @@ class ChapterProgressBar(QWidget):
         self._current = 0
         self._fraction = 0.0
 
-    def set_progress(
-        self, weights: list[float], current: int, fraction: float
-    ) -> None:
+    def set_progress(self, weights: list[float], current: int, fraction: float) -> None:
         new_weights = [max(0.0, float(w)) for w in weights]
         if new_weights != self._weights:
             self._weights = new_weights
@@ -265,9 +263,7 @@ class ChapterProgressBar(QWidget):
         for weight in self._weights:
             prefix.append(prefix[-1] + weight)
         self._weight_prefix = prefix
-        self._group_weights = [
-            prefix[last + 1] - prefix[first] for first, last in self._groups
-        ]
+        self._group_weights = [prefix[last + 1] - prefix[first] for first, last in self._groups]
         self._bounds = None
         self._bounds_width = -1
 
@@ -352,6 +348,7 @@ class ChapterProgressBar(QWidget):
             index = len(bounds) - 1
         self.chapter_clicked.emit(self._groups[index][0])
 
+
 _FILTER_SPECS: tuple[tuple[str, str], ...] = (
     ("join_hyphen_breaks", "Склеивать слова, разорванные переносом с дефисом"),
     ("collapse_blank_lines", "Схлопывать пустые строки (оставлять не больше одной)"),
@@ -361,9 +358,7 @@ _FILTER_SPECS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _paste_filter_checkboxes(
-    filters: PasteFilters, parent: QWidget
-) -> dict[str, QCheckBox]:
+def _paste_filter_checkboxes(filters: PasteFilters, parent: QWidget) -> dict[str, QCheckBox]:
     boxes: dict[str, QCheckBox] = {}
     for field, label in _FILTER_SPECS:
         box = QCheckBox(label, parent)
@@ -373,9 +368,7 @@ def _paste_filter_checkboxes(
 
 
 def _filters_from_checkboxes(boxes: dict[str, QCheckBox]) -> PasteFilters:
-    return PasteFilters(
-        **{field: boxes[field].isChecked() for field, _label in _FILTER_SPECS}
-    )
+    return PasteFilters(**{field: boxes[field].isChecked() for field, _label in _FILTER_SPECS})
 
 
 class _PasteCleanupDialog(QDialog):
@@ -419,9 +412,7 @@ class _AddChapterDialog(QDialog):
         layout.addWidget(QLabel("Заголовок главы:"))
         self.title_edit = QLineEdit(default_title, self)
         layout.addWidget(self.title_edit)
-        self.paste_box = QCheckBox(
-            "Вставить текст из буфера обмена (с очисткой)", self
-        )
+        self.paste_box = QCheckBox("Вставить текст из буфера обмена (с очисткой)", self)
         self.paste_box.setChecked(clipboard_ready)
         layout.addWidget(self.paste_box)
         layout.addWidget(QLabel("Фильтры очистки:"))
@@ -563,9 +554,7 @@ class _AnnotationDialog(QDialog):
             button = QPushButton(HIGHLIGHT_COLOR_LABELS.get(key, key))
             button.setCheckable(True)
             button.setIcon(_color_icon(key))
-            button.clicked.connect(
-                lambda _checked=False, k=key: self._select_color(k)
-            )
+            button.clicked.connect(lambda _checked=False, k=key: self._select_color(k))
             self._color_buttons[key] = button
             colors_row.addWidget(button)
         self._select_color(color if color in HIGHLIGHT_COLORS else DEFAULT_COLOR)
@@ -747,9 +736,7 @@ class ReaderWindow(QWidget):
         self._read_idle_timer.setInterval(2000)
         self._read_idle_timer.timeout.connect(self._on_reading_idle_tick)
         self._read_idle_timer.start()
-        self._annotations = AnnotationStore(
-            config.annotations_path, config.undo_journal_path
-        )
+        self._annotations = AnnotationStore(config.annotations_path, config.undo_journal_path)
         # Кэш разрешённых позиций цитат: id -> ((глава, цитата, prefix, suffix), (start, end)|None).
         # Отпечаток в ключе сам инвалидирует запись при изменении аннотации.
         self._anchor_cache: dict[
@@ -846,9 +833,7 @@ class ReaderWindow(QWidget):
         toolbar.addWidget(self.search_whole_word_box)
         self.search_clear_button = QPushButton("Очистить")
         self.search_clear_button.setObjectName("searchClearButton")
-        self.search_clear_button.setToolTip(
-            "Сбросить запрос поиска и забыть его для этой книги"
-        )
+        self.search_clear_button.setToolTip("Сбросить запрос поиска и забыть его для этой книги")
         self.search_clear_button.clicked.connect(self._clear_search_memory)
         toolbar.addWidget(self.search_clear_button)
         toolbar.addStretch()
@@ -867,7 +852,9 @@ class ReaderWindow(QWidget):
         toolbar.addWidget(self.autoscroll_button)
         self.focus_mode_button = QPushButton("Фокус")
         self.focus_mode_button.setObjectName("focusModeButton")
-        self.focus_mode_button.setToolTip("Скрыть кнопки и оглавление (Esc — выход, F11 — переключатель)")
+        self.focus_mode_button.setToolTip(
+            "Скрыть кнопки и оглавление (Esc — выход, F11 — переключатель)"
+        )
         self.focus_mode_button.clicked.connect(lambda: self._set_focus_mode(True))
         toolbar.addWidget(self.focus_mode_button)
         self.bookmark_button = QPushButton("Сделать закладку")
@@ -949,12 +936,8 @@ class ReaderWindow(QWidget):
         self.text_area.setReadOnly(True)
         self.text_area.installEventFilter(self)
         self.text_area.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.text_area.customContextMenuRequested.connect(
-            self._on_text_context_menu
-        )
-        self.text_area.verticalScrollBar().valueChanged.connect(
-            self._on_scroll_changed
-        )
+        self.text_area.customContextMenuRequested.connect(self._on_text_context_menu)
+        self.text_area.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
         self._apply_typography()
         right_layout.addWidget(self.text_area)
 
@@ -1127,16 +1110,10 @@ class ReaderWindow(QWidget):
         ):
             return
         self._reading_paused = False
-        effective = (
-            self._current_index
-            if 0 <= self._current_index < len(self._chapters)
-            else 0
-        )
+        effective = self._current_index if 0 <= self._current_index < len(self._chapters) else 0
         self._segment_chapter = effective
         self._segment_started_at = _iso_of(now_dt)
-        self._segment_word_from = self._word_offset_at(
-            effective, self._current_fraction()
-        )
+        self._segment_word_from = self._word_offset_at(effective, self._current_fraction())
 
     def _pause_reading_segment(self, now_dt: datetime) -> None:
         """Закрыть сегмент паузой: конец — не позже last_activity + тайм-аут."""
@@ -1215,9 +1192,7 @@ class ReaderWindow(QWidget):
             segments=tuple(self._session_segments),
         )
         if not self._reading_store.append_session(session):
-            logger.warning(
-                "Сессия чтения не записана: %s", self._reading_store.last_save_error
-            )
+            logger.warning("Сессия чтения не записана: %s", self._reading_store.last_save_error)
 
     def hideEvent(self, event: object) -> None:
         # Ушли с страницы читалки (домой/закрыли окно) — позиция сохранена.
@@ -1312,11 +1287,7 @@ class ReaderWindow(QWidget):
         ):
             self.load_chapter(self._current_index + 1)
             return True
-        if (
-            delta > 0
-            and bar.value() <= bar.minimum()
-            and self._current_index > 0
-        ):
+        if delta > 0 and bar.value() <= bar.minimum() and self._current_index > 0:
             self.load_chapter(self._current_index - 1, 1.0)
             return True
         return False
@@ -1538,24 +1509,18 @@ class ReaderWindow(QWidget):
         buttons.addWidget(self.delete_annotation_button)
         self.export_annotations_button = QPushButton("Экспорт…")
         self.export_annotations_button.setObjectName("exportAnnotationsButton")
-        self.export_annotations_button.clicked.connect(
-            self._export_annotations_clicked
-        )
+        self.export_annotations_button.clicked.connect(self._export_annotations_clicked)
         buttons.addWidget(self.export_annotations_button)
         layout.addLayout(buttons)
         undo_row = QHBoxLayout()
         self.undo_annotation_button = QPushButton("Отменить")
         self.undo_annotation_button.setObjectName("undoAnnotationButton")
-        self.undo_annotation_button.setToolTip(
-            "Отменить последнее действие с заметками (Ctrl+Z)"
-        )
+        self.undo_annotation_button.setToolTip("Отменить последнее действие с заметками (Ctrl+Z)")
         self.undo_annotation_button.clicked.connect(self.undo_last_annotation_action)
         undo_row.addWidget(self.undo_annotation_button)
         self.redo_annotation_button = QPushButton("Повторить")
         self.redo_annotation_button.setObjectName("redoAnnotationButton")
-        self.redo_annotation_button.setToolTip(
-            "Повторить отменённое действие (Ctrl+Y)"
-        )
+        self.redo_annotation_button.setToolTip("Повторить отменённое действие (Ctrl+Y)")
         self.redo_annotation_button.clicked.connect(self.redo_last_annotation_action)
         undo_row.addWidget(self.redo_annotation_button)
         layout.addLayout(undo_row)
@@ -1569,9 +1534,7 @@ class ReaderWindow(QWidget):
         self.redo_annotation_button.setEnabled(self._annotations.can_redo)
 
     def annotations_for_book(self) -> list[Annotation]:
-        return self._annotations.list_for_book(
-            self._filepath, self._book_id or None
-        )
+        return self._annotations.list_for_book(self._filepath, self._book_id or None)
 
     def _effective_chapter_index(self, annotation: Annotation) -> int:
         """Актуальный индекс главы: по ``chapter_id``, иначе сохранённый.
@@ -1593,8 +1556,10 @@ class ReaderWindow(QWidget):
             query = self.annotations_search_edit.text().strip().casefold()
         self.annotations_list.clear()
         for annotation in self.annotations_for_book():
-            if query and query not in annotation.quote.casefold() and (
-                query not in annotation.note.casefold()
+            if (
+                query
+                and query not in annotation.quote.casefold()
+                and (query not in annotation.note.casefold())
             ):
                 continue
             chapter = self._effective_chapter_index(annotation)
@@ -1644,9 +1609,7 @@ class ReaderWindow(QWidget):
         cursor = self.text_area.textCursor()
         if not cursor.hasSelection():
             return None
-        chapter_index, content_offset = self._content_offset_at(
-            cursor.selectionStart()
-        )
+        chapter_index, content_offset = self._content_offset_at(cursor.selectionStart())
         if not (0 <= chapter_index < len(self._chapters)):
             return None
         content = self._chapters[chapter_index].content
@@ -1712,11 +1675,7 @@ class ReaderWindow(QWidget):
             return False
         # Перекраска: сначала явная очистка старого фона в том же
         # диапазоне, иначе при перекрытиях может остаться «призрак».
-        if (
-            color is not None
-            and color in HIGHLIGHT_COLORS
-            and color != annotation.color
-        ):
+        if color is not None and color in HIGHLIGHT_COLORS and color != annotation.color:
             self._set_annotation_background(annotation, None)
         # Правим копию: стору нужен нетронутый прежний объект для
         # снимка в журнал отмен (undo вернёт именно его).
@@ -1773,14 +1732,10 @@ class ReaderWindow(QWidget):
         return True
 
     def export_annotations_markdown(self) -> str:
-        book_title = (
-            Path(self._filepath).name if self._filepath else "Книга"
-        )
+        book_title = Path(self._filepath).name if self._filepath else "Книга"
         # Группировка экспорта — по актуальным индексам глав (chapter_id).
         remapped = [
-            dataclass_replace(
-                a, chapter_index=self._effective_chapter_index(a)
-            )
+            dataclass_replace(a, chapter_index=self._effective_chapter_index(a))
             for a in self.annotations_for_book()
         ]
         return export_markdown(
@@ -1792,9 +1747,7 @@ class ReaderWindow(QWidget):
     def export_annotations_to_file(self, path: str | Path) -> bool:
         """Записать Markdown-экспорт; ошибка — предупреждение, не падение."""
         try:
-            Path(path).write_text(
-                self.export_annotations_markdown(), encoding="utf-8"
-            )
+            Path(path).write_text(self.export_annotations_markdown(), encoding="utf-8")
         except OSError as exc:
             QMessageBox.warning(
                 self,
@@ -1811,9 +1764,7 @@ class ReaderWindow(QWidget):
             self._continuous_built = False  # сбросить mergeCharFormat-форматы
         self.load_chapter(index, fraction)
 
-    def _resolve_annotation(
-        self, annotation: Annotation
-    ) -> tuple[int, int] | None:
+    def _resolve_annotation(self, annotation: Annotation) -> tuple[int, int] | None:
         """Позиция цитаты в теле главы, с кэшем по отпечатку аннотации.
 
         Текст книги в жизни окна не меняется; отпечаток (глава+цитата+
@@ -1832,15 +1783,11 @@ class ReaderWindow(QWidget):
             return cached[1]
         resolved: tuple[int, int] | None = None
         if 0 <= effective_index < len(self._chapters):
-            resolved = resolve_anchor(
-                self._chapters[effective_index].content, annotation
-            )
+            resolved = resolve_anchor(self._chapters[effective_index].content, annotation)
         self._anchor_cache[annotation.id] = (fingerprint, resolved)
         return resolved
 
-    def _set_annotation_background(
-        self, annotation: Annotation, qcolor: QColor | None
-    ) -> None:
+    def _set_annotation_background(self, annotation: Annotation, qcolor: QColor | None) -> None:
         """Поставить/снять фон диапазона аннотации в текущем документе.
 
         ``qcolor=None`` — явная очистка (перекраска без «призраков»).
@@ -1881,9 +1828,7 @@ class ReaderWindow(QWidget):
         for annotation in self.annotations_for_book():
             self._set_annotation_background(
                 annotation,
-                ANNOTATION_QCOLORS.get(
-                    annotation.color, ANNOTATION_QCOLORS["yellow"]
-                ),
+                ANNOTATION_QCOLORS.get(annotation.color, ANNOTATION_QCOLORS["yellow"]),
             )
 
     def _annotation_at_point(self, pos) -> Annotation | None:
@@ -1922,9 +1867,7 @@ class ReaderWindow(QWidget):
             chapter_index != self._current_index or self._is_continuous()
         ):
             fraction = start / max(1, len(chapter.content))
-            self.load_chapter(
-                chapter_index, fraction if self._is_continuous() else 0.0
-            )
+            self.load_chapter(chapter_index, fraction if self._is_continuous() else 0.0)
         if self._is_continuous() and self._continuous_built:
             # Лента уже построена: глава заметки обязана быть с текстом,
             # иначе курсор встанет в заглушку.
@@ -1991,9 +1934,7 @@ class ReaderWindow(QWidget):
             self._delete_annotation_with_confirmation(annotation)
 
     def _export_annotations_clicked(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Экспорт заметок", "", "Markdown (*.md)"
-        )
+        path, _ = QFileDialog.getSaveFileName(self, "Экспорт заметок", "", "Markdown (*.md)")
         if path:
             self.export_annotations_to_file(path)
 
@@ -2005,9 +1946,7 @@ class ReaderWindow(QWidget):
                 HIGHLIGHT_COLOR_LABELS.get(color_key, color_key),
                 menu,
             )
-            action.triggered.connect(
-                lambda _checked=False, key=color_key: on_pick(key)
-            )
+            action.triggered.connect(lambda _checked=False, key=color_key: on_pick(key))
             menu.addAction(action)
 
     def _on_text_context_menu(self, pos) -> None:
@@ -2022,9 +1961,7 @@ class ReaderWindow(QWidget):
             )
             menu.addAction(copy_action)
             create_action = QAction("Выделить", menu)
-            create_action.triggered.connect(
-                lambda: self.create_annotation_from_selection()
-            )
+            create_action.triggered.connect(lambda: self.create_annotation_from_selection())
             menu.addAction(create_action)
             note_action = QAction("Выделить с заметкой…", menu)
             note_action.triggered.connect(self._create_note_from_selection)
@@ -2045,21 +1982,17 @@ class ReaderWindow(QWidget):
             recolor_menu = menu.addMenu("Перекрасить")
             self._add_color_actions(
                 recolor_menu,
-                lambda key, ann=annotation_at: self.update_annotation(
-                    ann.id, color=key
-                ),
+                lambda key, ann=annotation_at: self.update_annotation(ann.id, color=key),
             )
             delete_action = QAction("Удалить выделение", menu)
             delete_action.triggered.connect(
-                lambda _checked=False, ann=annotation_at: (
-                    self._delete_annotation_with_confirmation(ann)
+                lambda _checked=False, ann=annotation_at: self._delete_annotation_with_confirmation(
+                    ann
                 )
             )
             menu.addAction(delete_action)
         chapter_action = QAction("Копировать главу", menu)
-        chapter_action.triggered.connect(
-            lambda _checked=False: self._copy_chapter_to_clipboard()
-        )
+        chapter_action.triggered.connect(lambda _checked=False: self._copy_chapter_to_clipboard())
         menu.addAction(chapter_action)
         menu.addSeparator()
         panel_action = QAction("Панель заметок", menu)
@@ -2118,11 +2051,7 @@ class ReaderWindow(QWidget):
         """Текущая глава целиком — в буфер обмена (в непрерывном режиме — глава под серединой экрана)."""
         if not self._chapters:
             return
-        index = (
-            self._current_index
-            if 0 <= self._current_index < len(self._chapters)
-            else 0
-        )
+        index = self._current_index if 0 <= self._current_index < len(self._chapters) else 0
         chapter = self._chapters[index]
         QGuiApplication.clipboard().setText(self._chapter_clipboard_text(chapter))
         self._reader_status(f"Глава «{chapter.title}» скопирована в буфер обмена")
@@ -2147,9 +2076,7 @@ class ReaderWindow(QWidget):
     def _current_paste_filters(self) -> PasteFilters:
         return PasteFilters(
             join_hyphen_breaks=self._config_bool("edit_filter_join_hyphens", True),
-            collapse_blank_lines=self._config_bool(
-                "edit_filter_collapse_blanks", True
-            ),
+            collapse_blank_lines=self._config_bool("edit_filter_collapse_blanks", True),
             trim_line_ends=self._config_bool("edit_filter_trim", True),
             normalize_quotes=self._config_bool("edit_filter_quotes", True),
             normalize_dashes=self._config_bool("edit_filter_dashes", True),
@@ -2283,11 +2210,7 @@ class ReaderWindow(QWidget):
             return
         filters = dialog.selected_filters()
         self._persist_paste_filters(filters)
-        body = (
-            apply_paste_filters(clipboard_text, filters)
-            if dialog.paste_enabled()
-            else ""
-        )
+        body = apply_paste_filters(clipboard_text, filters) if dialog.paste_enabled() else ""
         self._add_chapter_at_cursor(dialog.chapter_title(), body)
 
     def _save_edit_mode(self, mode: str, label: str) -> Path:
@@ -2307,9 +2230,7 @@ class ReaderWindow(QWidget):
         try:
             self._save_edit_mode(dialog.selected_mode(), dialog.label_text())
         except OSError as exc:
-            QMessageBox.critical(
-                self, "Сохранение книги", f"Не удалось сохранить книгу:\n{exc}"
-            )
+            QMessageBox.critical(self, "Сохранение книги", f"Не удалось сохранить книгу:\n{exc}")
 
     # --- Прогресс и оставшееся время -------------------------------------------
 
@@ -2359,9 +2280,7 @@ class ReaderWindow(QWidget):
         self.load_chapter(index)
 
     def _sync_chapter_header(self, index: int) -> None:
-        self.chapter_info_label.setText(
-            f"Глава {index + 1} из {len(self._chapters)}"
-        )
+        self.chapter_info_label.setText(f"Глава {index + 1} из {len(self._chapters)}")
         self.prev_button.setEnabled(index > 0)
         self.next_button.setEnabled(index < len(self._chapters) - 1)
 
@@ -2394,9 +2313,7 @@ class ReaderWindow(QWidget):
     def _set_reading_mode(self, mode: str) -> None:
         if getattr(self, "_editing", False):
             return  # смену режима во время правок игнорируем
-        if mode == self._reading_mode and (
-            mode == "chapters" or self._continuous_built
-        ):
+        if mode == self._reading_mode and (mode == "chapters" or self._continuous_built):
             return
         index = self._current_index
         fraction = self._current_fraction()
@@ -2435,9 +2352,7 @@ class ReaderWindow(QWidget):
         номера блоков-заголовков сдвигаются инкрементными дельтами.
         """
         self._loaded_chapters = set()
-        parts = [
-            f"{c.title}\n\n{_CONTINUOUS_PLACEHOLDER}" for c in self._chapters
-        ]
+        parts = [f"{c.title}\n\n{_CONTINUOUS_PLACEHOLDER}" for c in self._chapters]
         self._segment_offsets = []
         offset = 0
         for part in parts:
@@ -2508,9 +2423,7 @@ class ReaderWindow(QWidget):
         content = self._chapters[index].content
         cursor = QTextCursor(placeholder)
         cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        cursor.movePosition(
-            QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor
-        )
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
         cursor.insertText(content)
         delta_chars = len(content) - len(_CONTINUOUS_PLACEHOLDER)
         delta_blocks = content.count("\n")
@@ -2529,9 +2442,7 @@ class ReaderWindow(QWidget):
             if self._effective_chapter_index(annotation) == index:
                 self._set_annotation_background(
                     annotation,
-                    ANNOTATION_QCOLORS.get(
-                        annotation.color, ANNOTATION_QCOLORS["yellow"]
-                    ),
+                    ANNOTATION_QCOLORS.get(annotation.color, ANNOTATION_QCOLORS["yellow"]),
                 )
         return True
 
@@ -2546,11 +2457,7 @@ class ReaderWindow(QWidget):
             return False
         base = self._chapter_at_middle()
         target = None
-        indexes = (
-            range(base + 1, len(self._chapters))
-            if direction > 0
-            else range(base - 1, -1, -1)
-        )
+        indexes = range(base + 1, len(self._chapters)) if direction > 0 else range(base - 1, -1, -1)
         for index in indexes:
             if index not in self._loaded_chapters:
                 target = index
@@ -2578,11 +2485,7 @@ class ReaderWindow(QWidget):
         middle_chapter = self._chapter_at_middle()
         low = max(0, min(top_chapter, middle_chapter) - 1)
         high = min(len(self._chapters) - 1, max(top_chapter, middle_chapter) + 1)
-        wanted = [
-            index
-            for index in range(low, high + 1)
-            if index not in self._loaded_chapters
-        ]
+        wanted = [index for index in range(low, high + 1) if index not in self._loaded_chapters]
         if not wanted:
             return
         top_block = self._top_block_number()
@@ -2602,9 +2505,7 @@ class ReaderWindow(QWidget):
     def _scroll_block_to_top(self, block_number: int) -> None:
         """Поставить блок наверху видимой области (доля блоков → скроллбар)."""
         _family, _size, spacing = self._read_typography()
-        line_height = max(
-            1.0, QFontMetrics(self.text_area.font()).height() * spacing / 100.0
-        )
+        line_height = max(1.0, QFontMetrics(self.text_area.font()).height() * spacing / 100.0)
         visible_blocks = max(1, int(self.text_area.viewport().height() / line_height))
         total_blocks = self.text_area.document().blockCount()
         max_first = max(0, total_blocks - visible_blocks)
@@ -2706,13 +2607,9 @@ class ReaderWindow(QWidget):
         self.typography_font_combo.setObjectName("readerFontCombo")
         self.typography_font_combo.setMinimumWidth(180)
         self.typography_font_combo.addItems(font_families() or ["Literata"])
-        book_type = (
-            self._config.get_book_typography(self._filepath) or {}
-        )
+        book_type = self._config.get_book_typography(self._filepath) or {}
         current_font = str(
-            book_type.get("font_family")
-            or self._config.get("font_family")
-            or "Literata"
+            book_type.get("font_family") or self._config.get("font_family") or "Literata"
         )
         font_index = self.typography_font_combo.findText(current_font)
         if font_index < 0:
@@ -2786,17 +2683,11 @@ class ReaderWindow(QWidget):
         self.typography_line_spacing_slider.setValue(spacing)
         self.typography_line_spacing_spin.setValue(spacing)
 
-        self.typography_font_combo.currentTextChanged.connect(
-            self._on_typography_changed
-        )
+        self.typography_font_combo.currentTextChanged.connect(self._on_typography_changed)
         self.typography_size_slider.valueChanged.connect(self._on_size_slider)
         self.typography_size_spin.valueChanged.connect(self._on_size_spin)
-        self.typography_line_spacing_slider.valueChanged.connect(
-            self._on_line_spacing_slider
-        )
-        self.typography_line_spacing_spin.valueChanged.connect(
-            self._on_line_spacing_spin
-        )
+        self.typography_line_spacing_slider.valueChanged.connect(self._on_line_spacing_slider)
+        self.typography_line_spacing_spin.valueChanged.connect(self._on_line_spacing_spin)
         self.typography_theme_combo.currentTextChanged.connect(self._on_theme_changed)
         self.autoscroll_speed_slider.valueChanged.connect(self._on_autoscroll_speed_changed)
         self.click_zones_box.toggled.connect(self._on_click_zones_toggled)
@@ -2810,9 +2701,7 @@ class ReaderWindow(QWidget):
             value = default
         return max(low, min(high, value))
 
-    def _initial_int(
-        self, book_type: dict, key: str, default: int, low: int, high: int
-    ) -> int:
+    def _initial_int(self, book_type: dict, key: str, default: int, low: int, high: int) -> int:
         """Значение типографики на книгу поверх глобального дефолта конфига."""
         if key in book_type:
             try:
@@ -3153,14 +3042,10 @@ class ReaderWindow(QWidget):
             self.search_results_panel.setVisible(False)
             return []
         effective_case = (
-            self.search_case_box.isChecked()
-            if case_sensitive is None
-            else case_sensitive
+            self.search_case_box.isChecked() if case_sensitive is None else case_sensitive
         )
         effective_whole = (
-            self.search_whole_word_box.isChecked()
-            if whole_word is None
-            else whole_word
+            self.search_whole_word_box.isChecked() if whole_word is None else whole_word
         )
         # Запомнить запрос и опции для этой книги (#22; раньше — глобально).
         self._remember_search(text_query, effective_case, effective_whole)
@@ -3226,9 +3111,7 @@ class ReaderWindow(QWidget):
         self.search_more_button.setVisible(self._search_shown < self._search_total)
         self._update_search_summary(query, self._search_total, self._search_shown)
 
-    def apply_search_query(
-        self, query: str, *, whole_word: bool = False
-    ) -> list[BookSearchHit]:
+    def apply_search_query(self, query: str, *, whole_word: bool = False) -> list[BookSearchHit]:
         """Найти запрос по всей книге и прыгнуть к первому совпадению (из аналитики)."""
         self.search_edit.setText(query)
         hits = self.run_global_search(whole_word=whole_word, case_sensitive=False)
@@ -3241,20 +3124,12 @@ class ReaderWindow(QWidget):
         if total == 0:
             self.search_summary_label.setText(f"«{query}»: ничего не найдено")
             return
-        chapter_count = len(
-            {hit.chapter_index for hit in self._search_hits}
-        )
-        text = (
-            f"«{query}»: {total} "
-            f"{_plural_ru(total, ('совпадение', 'совпадения', 'совпадений'))}"
-        )
+        chapter_count = len({hit.chapter_index for hit in self._search_hits})
+        text = f"«{query}»: {total} {_plural_ru(total, ('совпадение', 'совпадения', 'совпадений'))}"
         if shown < total:
             text += f" · показано {shown}"
         elif chapter_count:
-            text += (
-                f" в {chapter_count} "
-                f"{_plural_ru(chapter_count, ('главе', 'главах', 'главах'))}"
-            )
+            text += f" в {chapter_count} {_plural_ru(chapter_count, ('главе', 'главах', 'главах'))}"
         self.search_summary_label.setText(text)
 
     def _append_search_groups(self, hits: list[BookSearchHit]) -> None:
@@ -3308,9 +3183,7 @@ class ReaderWindow(QWidget):
         if not 0 <= index < len(self._search_spans):
             return None
         rel = hit.offset - self._search_spans[index][0]
-        if rel > len(self._chapters[index].content) and index + 1 < len(
-            self._search_spans
-        ):
+        if rel > len(self._chapters[index].content) and index + 1 < len(self._search_spans):
             index += 1
         return index
 

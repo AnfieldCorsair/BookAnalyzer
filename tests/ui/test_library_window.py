@@ -357,10 +357,7 @@ def test_generated_cover_for_txt_without_cover(main_window, tmp_path):
     fill = colors(48, 10)
     assert (fill.red(), fill.green(), fill.blue()) != (255, 255, 255)
     found_light = any(
-        colors(x, y).red() > 240
-        for x in range(96)
-        for y in range(136)
-        if (x, y) != (48, 10)
+        colors(x, y).red() > 240 for x in range(96) for y in range(136) if (x, y) != (48, 10)
     )
     assert found_light  # название/рамка нарисованы белым
     icon = main_window.recent_books_list.item(0).icon()
@@ -420,9 +417,7 @@ def test_import_changed_file_is_updated_not_skipped(main_window, tmp_path):
 def test_import_nested_collections_by_relative_path(main_window, tmp_path):
     folder = _make_import_folder(tmp_path)
 
-    summary = main_window.import_books_from_folder(
-        folder, collection="База", nested=True
-    )
+    summary = main_window.import_books_from_folder(folder, collection="База", nested=True)
 
     assert summary.added == 4
     by_title = {r.title: r.collection for r in main_window.library_books()}
@@ -433,9 +428,7 @@ def test_import_nested_collections_by_relative_path(main_window, tmp_path):
 def test_import_cancelled_before_start_adds_nothing(main_window, tmp_path):
     folder = _make_import_folder(tmp_path)
 
-    summary = main_window.import_books_from_folder(
-        folder, cancel_requested=lambda: True
-    )
+    summary = main_window.import_books_from_folder(folder, cancel_requested=lambda: True)
 
     assert summary.cancelled is True
     assert summary.added == 0
@@ -446,9 +439,7 @@ def test_background_folder_import_thread(qtbot, main_window, tmp_path):
     folder = _make_import_folder(tmp_path)
     seen: list[tuple[int, int]] = []
 
-    thread, worker = main_window.start_folder_import(
-        folder, collection="Фон", autostart=False
-    )
+    thread, worker = main_window.start_folder_import(folder, collection="Фон", autostart=False)
     worker.progress.connect(lambda done, total, _p: seen.append((done, total)))
     with qtbot.waitSignal(worker.finished, timeout=30000) as finished:
         thread.start()
@@ -497,9 +488,7 @@ def test_collection_manager_rename_merge_delete_bulk(main_window, tmp_path):
     assert dialog.apply_merge("Классика", "Фэнтези") == 1
     assert main_window._library.collections() == ["Фэнтези"]
 
-    master_id = {r.title: r.book_id for r in main_window.library_books()}[
-        "Мастер и Маргарита"
-    ]
+    master_id = {r.title: r.book_id for r in main_window.library_books()}["Мастер и Маргарита"]
     assert dialog.apply_bulk_assign([master_id], "") == 1
     assert main_window._library.get(master_id).collection == ""
 

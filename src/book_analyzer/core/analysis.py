@@ -39,18 +39,96 @@ ANALYSIS_ALGORITHM_VERSION = 2  # v2: «Герои» — режимы точно
 # Стоп-слова legacy (в исходнике «что» и «как» были продублированы —
 # в множестве это не влияет на результат, здесь оставлены уникальные:
 # 86 слов). Порядок не важен, используется только проверка принадлежности.
-STOP_WORDS = frozenset({
-    "и", "в", "во", "не", "на", "я", "быть", "он", "с", "что", "а", "по",
-    "это", "она", "этот", "к", "но", "они", "мы", "как", "из", "у",
-    "который", "то", "за", "свой", "весь", "год", "от", "так", "о", "для",
-    "ты", "же", "все", "тот", "мочь", "вы", "человек", "такой", "его",
-    "сказать", "только", "или", "еще", "бы", "себя", "один", "уже", "до",
-    "время", "если", "сам", "когда", "другой", "вот", "говорить", "наш",
-    "мой", "там", "стал", "при", "где", "нет", "под", "ну", "какой",
-    "дело", "хоть", "ни", "теперь", "ли", "чем", "после", "над", "кто",
-    "да", "даже", "тут", "потому", "чего", "лишь", "свое", "своя", "свои",
-    "себе",
-})
+STOP_WORDS = frozenset(
+    {
+        "и",
+        "в",
+        "во",
+        "не",
+        "на",
+        "я",
+        "быть",
+        "он",
+        "с",
+        "что",
+        "а",
+        "по",
+        "это",
+        "она",
+        "этот",
+        "к",
+        "но",
+        "они",
+        "мы",
+        "как",
+        "из",
+        "у",
+        "который",
+        "то",
+        "за",
+        "свой",
+        "весь",
+        "год",
+        "от",
+        "так",
+        "о",
+        "для",
+        "ты",
+        "же",
+        "все",
+        "тот",
+        "мочь",
+        "вы",
+        "человек",
+        "такой",
+        "его",
+        "сказать",
+        "только",
+        "или",
+        "еще",
+        "бы",
+        "себя",
+        "один",
+        "уже",
+        "до",
+        "время",
+        "если",
+        "сам",
+        "когда",
+        "другой",
+        "вот",
+        "говорить",
+        "наш",
+        "мой",
+        "там",
+        "стал",
+        "при",
+        "где",
+        "нет",
+        "под",
+        "ну",
+        "какой",
+        "дело",
+        "хоть",
+        "ни",
+        "теперь",
+        "ли",
+        "чем",
+        "после",
+        "над",
+        "кто",
+        "да",
+        "даже",
+        "тут",
+        "потому",
+        "чего",
+        "лишь",
+        "свое",
+        "своя",
+        "свои",
+        "себе",
+    }
+)
 
 _WORD_RE = re.compile(r"\w+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<!\w\.\w.)(?<![A-Z][a-z]\.)(?<=\.|\?|\!)\s")
@@ -114,9 +192,7 @@ def water_and_top_words(text: str, limit: int = 50) -> tuple[float, list[WordCou
     total_words = sum(counter.values())
     if not total_words:
         return 0.0, []
-    stop_count = sum(
-        count for word, count in counter.items() if word in STOP_WORDS
-    )
+    stop_count = sum(count for word, count in counter.items() if word in STOP_WORDS)
     percent = (stop_count / total_words) * 100
     top = [
         WordCount(word, count)
@@ -178,20 +254,26 @@ def longest_sentences(chapters: list[Chapter], limit: int = 50) -> list[Sentence
                 if len(heap) < limit:
                     heapq.heappush(
                         heap,
-                        (*key, SentenceInfo(
-                            word_count=word_count,
-                            chapter_title=chapter.title,
-                            text=s,
-                        )),
+                        (
+                            *key,
+                            SentenceInfo(
+                                word_count=word_count,
+                                chapter_title=chapter.title,
+                                text=s,
+                            ),
+                        ),
                     )
                 elif key > heap[0][:2]:
                     heapq.heapreplace(
                         heap,
-                        (*key, SentenceInfo(
-                            word_count=word_count,
-                            chapter_title=chapter.title,
-                            text=s,
-                        )),
+                        (
+                            *key,
+                            SentenceInfo(
+                                word_count=word_count,
+                                chapter_title=chapter.title,
+                                text=s,
+                            ),
+                        ),
                     )
     heap.sort(key=lambda entry: (-entry[0], -entry[1]))
     return [entry[2] for entry in heap]
@@ -259,9 +341,7 @@ def find_repetitions(
             end = min(len(words), pair_index + 4)
             first_form, second_form = words[i], words[pair_index]
             marked = [
-                f"[{token.upper()}]"
-                if token in (first_form, second_form)
-                else token
+                f"[{token.upper()}]" if token in (first_form, second_form) else token
                 for token in words[start:end]
             ]
             repetitions.append(
@@ -283,30 +363,131 @@ def find_repetitions(
 
 _RU_VOWELS = frozenset("аеиоуыэюя")
 _RU_GERUND = (
-    "авшись", "явшись", "авши", "явши", "ывшись", "ывши", "вшись", "вши",
-    "ав", "яв", "ыв", "в",
+    "авшись",
+    "явшись",
+    "авши",
+    "явши",
+    "ывшись",
+    "ывши",
+    "вшись",
+    "вши",
+    "ав",
+    "яв",
+    "ыв",
+    "в",
 )
 _RU_REFLEXIVE = ("ся", "сь")
 _RU_ADJECTIVAL = (
-    "ими", "его", "ого", "ему", "ому", "ее", "ие", "ые", "ое", "ей", "ий",
-    "ый", "ой", "ем", "им", "ым", "ом", "их", "ых", "ую", "юю", "ая", "яя",
-    "ою", "ею",
+    "ими",
+    "его",
+    "ого",
+    "ему",
+    "ому",
+    "ее",
+    "ие",
+    "ые",
+    "ое",
+    "ей",
+    "ий",
+    "ый",
+    "ой",
+    "ем",
+    "им",
+    "ым",
+    "ом",
+    "их",
+    "ых",
+    "ую",
+    "юю",
+    "ая",
+    "яя",
+    "ою",
+    "ею",
 )
 _RU_PARTICIPLE = (
-    "аем", "яем", "анн", "янн", "авш", "явш", "аущ", "яущ", "ащ", "ящ",
-    "ивш", "ующ",
+    "аем",
+    "яем",
+    "анн",
+    "янн",
+    "авш",
+    "явш",
+    "аущ",
+    "яущ",
+    "ащ",
+    "ящ",
+    "ивш",
+    "ующ",
 )
 _RU_VERB_A = ("аете", "аешь", "ает", "ают", "аем")
 _RU_VERB = (
-    "ила", "ыла", "ена", "ейте", "уйте", "или", "ыли", "ило", "ыло",
-    "ено", "ует", "уют", "ишь", "ешь", "ите", "ити", "ить", "ыть", "ят",
-    "ит", "ет", "ют", "ей", "уй", "ил", "ыл", "им", "ым", "ен", "нно",
+    "ила",
+    "ыла",
+    "ена",
+    "ейте",
+    "уйте",
+    "или",
+    "ыли",
+    "ило",
+    "ыло",
+    "ено",
+    "ует",
+    "уют",
+    "ишь",
+    "ешь",
+    "ите",
+    "ити",
+    "ить",
+    "ыть",
+    "ят",
+    "ит",
+    "ет",
+    "ют",
+    "ей",
+    "уй",
+    "ил",
+    "ыл",
+    "им",
+    "ым",
+    "ен",
+    "нно",
 )
 _RU_NOUN = (
-    "иями", "ями", "ами", "иях", "иям", "ием", "ией", "ию", "ие",
-    "ья", "ия", "ью", "ье", "еи", "ии", "ям", "ем", "ам", "ом",
-    "ах", "ях", "ев", "ов", "ей", "ой", "ий", "а", "е", "и", "й", "о",
-    "у", "ы", "ь", "ю", "я",
+    "иями",
+    "ями",
+    "ами",
+    "иях",
+    "иям",
+    "ием",
+    "ией",
+    "ию",
+    "ие",
+    "ья",
+    "ия",
+    "ью",
+    "ье",
+    "еи",
+    "ии",
+    "ям",
+    "ем",
+    "ам",
+    "ом",
+    "ах",
+    "ях",
+    "ев",
+    "ов",
+    "ей",
+    "ой",
+    "ий",
+    "а",
+    "е",
+    "и",
+    "й",
+    "о",
+    "у",
+    "ы",
+    "ь",
+    "ю",
+    "я",
 )
 
 
@@ -443,22 +624,18 @@ def count_mentions(
         else:
             keys = tokens
         counter = Counter(keys)
-        counts: list[int] = []
+        row_counts: list[int] = []
         for key in wanted:
             if len(key) == 1:
-                counts.append(counter.get(key[0], 0))
+                row_counts.append(counter.get(key[0], 0))
             elif key:
                 size = len(key)
-                counts.append(
-                    sum(
-                        1
-                        for i in range(len(keys) - size + 1)
-                        if tuple(keys[i : i + size]) == key
-                    )
+                row_counts.append(
+                    sum(1 for i in range(len(keys) - size + 1) if tuple(keys[i : i + size]) == key)
                 )
             else:
-                counts.append(0)
-        rows.append(MentionRow(chapter_title=chapter.title, counts=tuple(counts)))
+                row_counts.append(0)
+        rows.append(MentionRow(chapter_title=chapter.title, counts=tuple(row_counts)))
     return MentionTable(names=tuple(names), rows=tuple(rows))
 
 

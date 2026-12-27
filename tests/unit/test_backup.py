@@ -18,9 +18,7 @@ NOW = "2026-12-26T10:00:00+00:00"
 
 
 def _book(book_id="book1", path="/books/book.txt"):
-    return build_record(
-        book_id=book_id, path=path, title="Книга", author="Автор", now=NOW
-    )
+    return build_record(book_id=book_id, path=path, title="Книга", author="Автор", now=NOW)
 
 
 def _annotation(annotation_id="ann1", quote="важная цитата"):
@@ -93,9 +91,7 @@ def test_round_trip_preserves_everything(tmp_path):
 
 def test_write_sanitizes_cover_names(tmp_path):
     target = tmp_path / "backup.zip"
-    summary = write_backup_zip(
-        target, [], [], {"../evil.jpg": b"x", "": b"y", "/": b"z"}
-    )
+    summary = write_backup_zip(target, [], [], {"../evil.jpg": b"x", "": b"y", "/": b"z"})
 
     assert summary.covers == 1
     data = read_backup_zip(target)
@@ -117,17 +113,13 @@ def test_read_rejects_missing_or_foreign_manifest(tmp_path):
     with pytest.raises(BackupError, match="manifest.json"):
         read_backup_zip(no_manifest)
 
-    foreign = _write_raw_zip(
-        tmp_path / "b.zip", {"manifest.json": _manifest(format="other-app")}
-    )
+    foreign = _write_raw_zip(tmp_path / "b.zip", {"manifest.json": _manifest(format="other-app")})
     with pytest.raises(BackupError, match="не резервная копия"):
         read_backup_zip(foreign)
 
 
 def test_read_rejects_future_and_versionless_manifest(tmp_path):
-    future = _write_raw_zip(
-        tmp_path / "future.zip", {"manifest.json": _manifest(version=3)}
-    )
+    future = _write_raw_zip(tmp_path / "future.zip", {"manifest.json": _manifest(version=3)})
     with pytest.raises(BackupError, match="более новой версией"):
         read_backup_zip(future)
 
@@ -187,9 +179,7 @@ def test_read_tolerates_bad_records_and_missing_files(tmp_path):
     assert [a.id for a in data.annotations] == ["ann1"]
     assert data.skipped_annotations == 1
 
-    only_manifest = _write_raw_zip(
-        tmp_path / "empty.zip", {"manifest.json": _manifest()}
-    )
+    only_manifest = _write_raw_zip(tmp_path / "empty.zip", {"manifest.json": _manifest()})
     empty = read_backup_zip(only_manifest)
     assert empty.books == () and empty.annotations == () and empty.covers == {}
 
@@ -294,9 +284,7 @@ def test_manifest_count_mismatch_becomes_warning(tmp_path):
         {
             "manifest.json": _manifest(version=2, books=5, sessions=2),
             "library.json": json.dumps({"version": 1, "books": [_book().to_dict()]}),
-            "reading_log.json": json.dumps(
-                {"version": 1, "sessions": [_session().to_dict()]}
-            ),
+            "reading_log.json": json.dumps({"version": 1, "sessions": [_session().to_dict()]}),
         },
     )
     data = read_backup_zip(target)

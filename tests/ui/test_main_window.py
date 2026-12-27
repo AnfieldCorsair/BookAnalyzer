@@ -13,9 +13,7 @@ def test_stats_after_load(loaded_window):
     assert loaded_window.stat_labels["words"].text() == format_int(stats.words)
     assert loaded_window.stat_labels["pages_a4"].text() == str(stats.pages_a4)
     assert loaded_window.stat_labels["pages_a5"].text() == str(stats.pages_a5)
-    assert loaded_window.stat_labels["time"].text() == format_reading_time(
-        stats.reading_minutes
-    )
+    assert loaded_window.stat_labels["time"].text() == format_reading_time(stats.reading_minutes)
 
 
 def test_initial_state_no_file(main_window):
@@ -238,6 +236,7 @@ def test_close_warns_when_config_not_saved(main_window, monkeypatch):
         @staticmethod
         def question(*args, **kwargs):
             return next(answers)
+
     _FakeMessageBox.StandardButton = real_box.StandardButton
 
     monkeypatch.setattr(main_module, "QMessageBox", _FakeMessageBox)

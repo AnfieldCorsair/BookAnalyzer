@@ -46,8 +46,7 @@ def make_epub_bytes(
     refs = []
     for index, path in enumerate(documents, start=1):
         items.append(
-            f'    <item id="doc{index}" href="{path}" '
-            f'media-type="application/xhtml+xml"/>'
+            f'    <item id="doc{index}" href="{path}" media-type="application/xhtml+xml"/>'
         )
     if cover is not None:
         cover_href, _cover_bytes, cover_media = cover

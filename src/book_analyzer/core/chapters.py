@@ -17,30 +17,102 @@ from .models import Chapter
 
 # Порядковые числительные в заголовках глав: «Глава первая», «Chapter Two».
 _NUMERAL_WORDS = (
-    "первая", "первый", "первое", "вторая", "второй", "второе",
-    "третья", "третий", "третье", "четвёртая", "четвертая", "четвёртый",
-    "четвертое", "четвёртое", "пятая", "пятый", "пятое",
-    "шестая", "шестой", "шестое", "седьмая", "седьмой", "седьмое",
-    "восьмая", "восьмой", "восьмое", "девятая", "девятый", "девятое",
-    "десятая", "десятый", "десятое", "одиннадцатая", "одиннадцатый",
-    "двенадцатая", "двенадцатый", "тринадцатая", "тринадцатый",
-    "четырнадцатая", "четырнадцатый", "пятнадцатая", "пятнадцатый",
-    "шестнадцатая", "шестнадцатый", "семнадцатая", "семнадцатый",
-    "восемнадцатая", "восемнадцатый", "девятнадцатая", "девятнадцатый",
-    "двадцатая", "двадцатый",
-    "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
-    "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth",
-    "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth",
-    "nineteenth", "twentieth",
-    "one", "two", "three", "four", "five", "six", "seven", "eight",
-    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
-    "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+    "первая",
+    "первый",
+    "первое",
+    "вторая",
+    "второй",
+    "второе",
+    "третья",
+    "третий",
+    "третье",
+    "четвёртая",
+    "четвертая",
+    "четвёртый",
+    "четвертое",
+    "четвёртое",
+    "пятая",
+    "пятый",
+    "пятое",
+    "шестая",
+    "шестой",
+    "шестое",
+    "седьмая",
+    "седьмой",
+    "седьмое",
+    "восьмая",
+    "восьмой",
+    "восьмое",
+    "девятая",
+    "девятый",
+    "девятое",
+    "десятая",
+    "десятый",
+    "десятое",
+    "одиннадцатая",
+    "одиннадцатый",
+    "двенадцатая",
+    "двенадцатый",
+    "тринадцатая",
+    "тринадцатый",
+    "четырнадцатая",
+    "четырнадцатый",
+    "пятнадцатая",
+    "пятнадцатый",
+    "шестнадцатая",
+    "шестнадцатый",
+    "семнадцатая",
+    "семнадцатый",
+    "восемнадцатая",
+    "восемнадцатый",
+    "девятнадцатая",
+    "девятнадцатый",
+    "двадцатая",
+    "двадцатый",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "eleventh",
+    "twelfth",
+    "thirteenth",
+    "fourteenth",
+    "fifteenth",
+    "sixteenth",
+    "seventeenth",
+    "eighteenth",
+    "nineteenth",
+    "twentieth",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
 )
 # Номер главы после ключевого слова: цифра (1.2), числительное словом или
 # римская цифра (только верхний регистр — иначе «civil» сочтётся римской).
-_NUMBER_PATTERN = (
-    rf"(?:[\d\.]+|(?:{'|'.join(_NUMERAL_WORDS)})\b|(?-i:[IVXLCDM]{{1,6}}))"
-)
+_NUMBER_PATTERN = rf"(?:[\d\.]+|(?:{'|'.join(_NUMERAL_WORDS)})\b|(?-i:[IVXLCDM]{{1,6}}))"
 CHAPTER_PATTERN_TEMPLATE = r"^\s*{keyword}\s+" + _NUMBER_PATTERN
 
 
@@ -156,9 +228,7 @@ def split_chapters(
     for index, line in enumerate(lines):
         if is_heading(index, line):
             if seen_heading or has_content():
-                chapters.append(
-                    Chapter(current_title, "\n".join(current_content))
-                )
+                chapters.append(Chapter(current_title, "\n".join(current_content)))
             seen_heading = True
             current_title = line.strip()
             current_content = []
@@ -192,9 +262,7 @@ def _with_txt_ids(chapters: list[Chapter]) -> list[Chapter]:
         base = _normalize_heading(chapter.title) or "chapter"
         ordinal = seen.get(base, 0)
         seen[base] = ordinal + 1
-        result.append(
-            Chapter(chapter.title, chapter.content, chapter_id=f"txt:{base}#{ordinal}")
-        )
+        result.append(Chapter(chapter.title, chapter.content, chapter_id=f"txt:{base}#{ordinal}"))
     return result
 
 
@@ -220,10 +288,7 @@ def chapter_groups(
     if count <= max_ungrouped:
         return [(index, index) for index in range(count)]
     group_size = -(-count // max_groups)  # ceil
-    return [
-        (start, min(start + group_size, count) - 1)
-        for start in range(0, count, group_size)
-    ]
+    return [(start, min(start + group_size, count) - 1) for start in range(0, count, group_size)]
 
 
 def group_micro_chapters(chapters: list[Chapter]) -> list[Chapter]:

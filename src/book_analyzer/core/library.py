@@ -157,7 +157,9 @@ class BookRecord:
             path=path,
             title=text_field("title"),
             author=text_field("author"),
-            format=fmt if fmt in ("txt", "epub", "fb2", "md", "html", "docx", "odt", "rtf") else "txt",
+            format=fmt
+            if fmt in ("txt", "epub", "fb2", "md", "html", "docx", "odt", "rtf")
+            else "txt",
             chapters=int_field("chapters"),
             words=int_field("words"),
             size_bytes=int_field("size_bytes"),
@@ -291,8 +293,7 @@ def iter_book_files(root: str | Path) -> list[Path]:
             for path in folder.rglob("*")
             if path.is_file()
             and (
-                path.suffix.casefold() in BOOK_SUFFIXES
-                or path.name.casefold().endswith(".fb2.zip")
+                path.suffix.casefold() in BOOK_SUFFIXES or path.name.casefold().endswith(".fb2.zip")
             )
         ),
         key=lambda path: str(path).casefold(),

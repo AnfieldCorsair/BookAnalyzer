@@ -35,9 +35,30 @@ _TEXT_MEDIA_TYPES = {
 }
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _BLOCKS = {
-    "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt",
-    "figcaption", "figure", "footer", "header", "li", "main", "nav", "ol",
-    "p", "section", "table", "td", "th", "tr", "ul", *_HEADINGS,
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+    *_HEADINGS,
 }
 _SKIP = {"script", "style", "head"}
 
@@ -116,16 +137,12 @@ class _TextExtractor:
 
 
 _TAG_RE = re.compile(r"<[^>]+>")
-_SCRIPT_STYLE_RE = re.compile(
-    r"<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL
-)
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 _BLOCK_TAG_RE = re.compile(
     r"</?(?:p|div|section|article|li|h[1-6]|blockquote|tr|br)\b[^>]*>",
     re.IGNORECASE,
 )
-_HEADING_RE = re.compile(
-    r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.IGNORECASE | re.DOTALL
-)
+_HEADING_RE = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.IGNORECASE | re.DOTALL)
 
 
 def _decode_html_bytes(raw: bytes) -> str:
@@ -256,9 +273,7 @@ def parse_epub(data: bytes) -> EpubBook:
         raise EpubError("EPUB слишком большой после распаковки")
     names = {posixpath.normpath(info.filename): info.filename for info in infos}
     if "META-INF/encryption.xml" in names:
-        raise EpubError(
-            "EPUB защищён DRM (encryption.xml) — такие книги не поддерживаются"
-        )
+        raise EpubError("EPUB защищён DRM (encryption.xml) — такие книги не поддерживаются")
 
     opf_path = _find_opf_path(archive, names)
     normalized_opf = posixpath.normpath(opf_path)
@@ -285,9 +300,7 @@ def parse_epub(data: bytes) -> EpubBook:
         href, media_type = item
         if media_type and media_type.lower() not in _TEXT_MEDIA_TYPES:
             continue
-        relative = posixpath.normpath(
-            posixpath.join(opf_dir, unquote(href.split("#", 1)[0]))
-        )
+        relative = posixpath.normpath(posixpath.join(opf_dir, unquote(href.split("#", 1)[0])))
         member = names.get(relative)
         if member is None:
             continue
@@ -398,9 +411,7 @@ def extract_cover(data: bytes) -> tuple[bytes, str] | None:
         return None
     href, media_type = found
     opf_dir = posixpath.dirname(posixpath.normpath(opf_path))
-    relative = posixpath.normpath(
-        posixpath.join(opf_dir, unquote(href.split("#", 1)[0]))
-    )
+    relative = posixpath.normpath(posixpath.join(opf_dir, unquote(href.split("#", 1)[0])))
     info = names.get(relative)
     if info is None or info.file_size > MAX_COVER_SIZE:
         return None

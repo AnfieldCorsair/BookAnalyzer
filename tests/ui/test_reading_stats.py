@@ -8,9 +8,7 @@ TODAY = date.today()
 
 
 def _seg(day: date, start_min: int, dur_min: int, chapter: int, w_from: int, w_to: int):
-    start = datetime.combine(day, time(10, 0), tzinfo=timezone.utc) + timedelta(
-        minutes=start_min
-    )
+    start = datetime.combine(day, time(10, 0), tzinfo=timezone.utc) + timedelta(minutes=start_min)
     return ReadingSegment(
         chapter_index=chapter,
         started_at=start.isoformat(),
@@ -119,9 +117,7 @@ def test_reader_session_carries_book_title_author_and_zone(qtbot, main_window, t
         make_epub_bytes(
             {
                 "ch1.xhtml": xhtml(
-                    "<h1>Глава 1</h1><p>"
-                    + "сигнал химик прибор ночь " * 300
-                    + "</p>"
+                    "<h1>Глава 1</h1><p>" + "сигнал химик прибор ночь " * 300 + "</p>"
                 )
             },
             title="Настоящее Название",

@@ -40,9 +40,7 @@ def test_edit_button_only_for_editable_formats(qtbot, config, tmp_path, txt_book
 
     epub_path = tmp_path / "book.epub"
     epub_path.write_bytes(b"PK\x03\x04")
-    epub_reader = ReaderWindow(
-        None, "Глава 1\nтекст", config, str(epub_path), book_format="epub"
-    )
+    epub_reader = ReaderWindow(None, "Глава 1\nтекст", config, str(epub_path), book_format="epub")
     qtbot.addWidget(epub_reader)
     assert epub_reader.edit_button.isHidden()  # epub — только чтение
 
@@ -90,7 +88,7 @@ def test_paste_with_filters_and_add_chapter(txt_book):
 
     assert reader._paste_from_clipboard_with_filters(PasteFilters()) is True
     text = reader.text_area.toPlainText()
-    assert 'слово «тест»' in text  # дефисный перенос склеен, кавычки типографские
+    assert "слово «тест»" in text  # дефисный перенос склеен, кавычки типографские
 
     cursor = reader.text_area.textCursor()
     cursor.setPosition(len(text))

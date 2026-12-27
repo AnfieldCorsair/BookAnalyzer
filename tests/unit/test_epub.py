@@ -136,9 +136,7 @@ def test_epub_word_count_counts_headings_once():
 
     book = parse_epub(sample_epub())
     flat = epub_to_text(book)
-    expected = sum(
-        len(f"{c.title}\n{c.content}".split()) for c in book.chapters
-    )
+    expected = sum(len(f"{c.title}\n{c.content}".split()) for c in book.chapters)
     assert basic_stats(flat).words == expected  # заголовки не удвоены
 
 

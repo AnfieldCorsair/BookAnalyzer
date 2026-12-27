@@ -71,9 +71,7 @@ class _MinutesChart(QWidget):
         self._today = ""
         self.setMinimumHeight(170)
 
-    def set_data(
-        self, series: list[DayReadingStats], *, goal_minutes: int, today: str
-    ) -> None:
+    def set_data(self, series: list[DayReadingStats], *, goal_minutes: int, today: str) -> None:
         self._series = series
         self._goal_minutes = goal_minutes
         self._today = today
@@ -168,12 +166,8 @@ class ReadingStatsWindow(QWidget):
         self.books_table = QTableWidget()
         self.books_table.setObjectName("readingBooksTable")
         self.books_table.setColumnCount(5)
-        self.books_table.setHorizontalHeaderLabels(
-            ["Книга", "Время", "Слов", "Сессий", "Прогресс"]
-        )
-        self.books_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
+        self.books_table.setHorizontalHeaderLabels(["Книга", "Время", "Слов", "Сессий", "Прогресс"])
+        self.books_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.books_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.books_table)
 
@@ -219,9 +213,7 @@ class ReadingStatsWindow(QWidget):
             self.recent_list.clear()
             return
 
-        overview = reading_overview(
-            sessions, today=today, goal_minutes=self._goal_minutes
-        )
+        overview = reading_overview(sessions, today=today, goal_minutes=self._goal_minutes)
         self.summary_label.setText(
             f"Сегодня: {_format_duration(overview.today.seconds)}"
             f" · серия: {overview.streak} {_plural_days(overview.streak)}"
@@ -248,11 +240,7 @@ class ReadingStatsWindow(QWidget):
             title = self._titles.get(book.key) or book.title or book.key
             if book.author and book.author not in title:
                 title = f"{book.author} — {title}"  # автор из LoadedBook (#25)
-            progress = (
-                "закончена"
-                if book.finished
-                else f"{round(book.progress_fraction * 100)}%"
-            )
+            progress = "закончена" if book.finished else f"{round(book.progress_fraction * 100)}%"
             values = [
                 title,
                 _format_duration(book.seconds),
@@ -324,9 +312,7 @@ class ReadingStatsWindow(QWidget):
                         if day == today
                         else "border-radius: 4px;"
                     )
-                    cell.setStyleSheet(
-                        f"background-color: rgb({red}, {green}, {blue}); {border}"
-                    )
+                    cell.setStyleSheet(f"background-color: rgb({red}, {green}, {blue}); {border}")
                 row.addWidget(cell, 0, weekday)
             grid.addLayout(row)
         layout.addWidget(grid_host)

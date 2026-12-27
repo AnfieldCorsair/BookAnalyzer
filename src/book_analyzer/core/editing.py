@@ -166,9 +166,7 @@ def apply_paste_filters(text: str, filters: PasteFilters) -> str:
     return result
 
 
-def insert_chapter_block(
-    text: str, offset: int, title: str, body: str
-) -> tuple[str, int]:
+def insert_chapter_block(text: str, offset: int, title: str, body: str) -> tuple[str, int]:
     """Вставить блок главы («Заголовок\\n\\nтело») в ``offset`` с пустыми строками вокруг.
 
     Возвращает ``(новый текст, позиция курсора после блока)``.

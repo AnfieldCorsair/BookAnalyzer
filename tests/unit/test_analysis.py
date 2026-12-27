@@ -107,7 +107,9 @@ def test_longest_sentences_filters_and_sorts():
     result = longest_sentences(chapters)
     # «Коротко.» отсечено (<=15 символов), «Заголовок раздела:» — на «:».
     assert [s.chapter_title for s in result] == ["Глава 2", "Глава 1"]
-    assert result[1].word_count == len(["Это", "очень", "длинное", "предложение", "которое", "точно", "пройдёт", "фильтр."])
+    assert result[1].word_count == len(
+        ["Это", "очень", "длинное", "предложение", "которое", "точно", "пройдёт", "фильтр."]
+    )
 
 
 def test_sentence_preview_truncates_at_60():
@@ -288,10 +290,7 @@ def test_find_repetitions_matches_naive_reference():
                     if wl == lowered[i + j]:
                         start, end = max(0, i - 3), min(len(words), i + j + 4)
                         forms = {words[i], words[i + j]}
-                        marked = [
-                            f"[{w.upper()}]" if w in forms else w
-                            for w in words[start:end]
-                        ]
+                        marked = [f"[{w.upper()}]" if w in forms else w for w in words[start:end]]
                         out.append((ch.title, words[i], " ".join(marked)))
                         break
         return out
@@ -306,10 +305,7 @@ def test_find_repetitions_matches_naive_reference():
             )
             for n in range(1, 4)
         ]
-        got = [
-            (r.chapter_title, r.word, r.context)
-            for r in find_repetitions(chapters).repetitions
-        ]
+        got = [(r.chapter_title, r.word, r.context) for r in find_repetitions(chapters).repetitions]
         assert got == naive(chapters)
 
 
@@ -364,10 +360,7 @@ def test_longest_sentences_heap_matches_stable_sort_on_ties():
     chapters = [
         Chapter(
             "Глава",
-            " ".join(
-                f"слово{i} " + " ".join(["длинное"] * (i % 5 + 2)) + "."
-                for i in range(120)
-            ),
+            " ".join(f"слово{i} " + " ".join(["длинное"] * (i % 5 + 2)) + "." for i in range(120)),
         )
     ]
     for limit in (1, 7, 50, 500):

@@ -79,9 +79,7 @@ class AnnotationStore:
     пользователю). Файл пишется через временный + ``replace``.
     """
 
-    def __init__(
-        self, path: str | Path, journal_path: str | Path | None = None
-    ) -> None:
+    def __init__(self, path: str | Path, journal_path: str | Path | None = None) -> None:
         self.path = Path(path)
         # Путь журнала отмен задаёт вызывающий (рядом с annotations.json);
         # без него отмена работает только в памяти этой сессии.
@@ -126,9 +124,7 @@ class AnnotationStore:
                 annotation.book_path = normalize_book_path(annotation.book_path)
             self._annotations.append(annotation)
         if skipped:
-            logger.warning(
-                "Пропущено битых записей заметок в %s: %d", self.path, skipped
-            )
+            logger.warning("Пропущено битых записей заметок в %s: %d", self.path, skipped)
             self._needs_backup = True
 
     def _payload_annotations(self, data: Any) -> list[Any] | None:
@@ -252,11 +248,23 @@ class AnnotationStore:
         version = data.get("version")
         if version is None:
             version = UNDO_JOURNAL_VERSION  # без версии — как текущий формат
-        if isinstance(version, bool) or not isinstance(version, int) or version > UNDO_JOURNAL_VERSION:
-            logger.warning("Журнал отмен %s неподдерживаемой версии %r — пустой стек", self.journal_path, version)
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, int)
+            or version > UNDO_JOURNAL_VERSION
+        ):
+            logger.warning(
+                "Журнал отмен %s неподдерживаемой версии %r — пустой стек",
+                self.journal_path,
+                version,
+            )
             return
         for entry in data["entries"]:
-            if self._entry_annotation(entry, "annotation") is not None and entry.get("op") in {"add", "delete", "update"}:
+            if self._entry_annotation(entry, "annotation") is not None and entry.get("op") in {
+                "add",
+                "delete",
+                "update",
+            }:
                 self._undo_stack.append(entry)
         if len(self._undo_stack) > MAX_UNDO_ENTRIES:
             self._undo_stack = self._undo_stack[-MAX_UNDO_ENTRIES:]
@@ -378,9 +386,7 @@ class AnnotationStore:
         matched: list[Annotation] = []
         for annotation in self._annotations:
             by_id = bool(book_id) and annotation.book_id == book_id
-            by_path = bool(normalized) and (
-                normalize_book_path(annotation.book_path) == normalized
-            )
+            by_path = bool(normalized) and (normalize_book_path(annotation.book_path) == normalized)
             if by_id or by_path:
                 if book_id and not annotation.book_id:
                     annotation.book_id = book_id  # миграция легаси-записи
@@ -395,9 +401,7 @@ class AnnotationStore:
         book_id: str | None = None,
     ) -> Annotation | None:
         """Та же цитата в той же главе этой книги (пути нормализуются)."""
-        return find_duplicate(
-            self.list_for_book(book_path, book_id), chapter_index, quote
-        )
+        return find_duplicate(self.list_for_book(book_path, book_id), chapter_index, quote)
 
     def get(self, annotation_id: str) -> Annotation | None:
         for annotation in self._annotations:
@@ -468,9 +472,7 @@ class AnnotationStore:
     def remove(self, annotation_id: str) -> bool:
         removed = self.get(annotation_id)
         before = len(self._annotations)
-        self._annotations = [
-            a for a in self._annotations if a.id != annotation_id
-        ]
+        self._annotations = [a for a in self._annotations if a.id != annotation_id]
         if len(self._annotations) != before:
             if removed is not None:
                 self._record_undo("delete", removed)

@@ -105,9 +105,7 @@ def test_epub_analytics_uses_spine_chapters(qtbot, main_window, tmp_path):
     }
 
 
-def test_epub_jump_to_annotation_in_first_chars_of_chapter(
-    qtbot, main_window, tmp_path
-):
+def test_epub_jump_to_annotation_in_first_chars_of_chapter(qtbot, main_window, tmp_path):
     """Фокус: header_len EPUB-главы и переход к цитате в начале тела."""
     path = write_epub(tmp_path)
     assert main_window.load_book(str(path)) is True
@@ -130,15 +128,11 @@ def test_epub_jump_to_annotation_in_first_chars_of_chapter(
     assert reader.text_area.textCursor().selectedText() == "Сигнала"
 
 
-def test_epub_annotation_follows_chapter_id_after_spine_reorder(
-    qtbot, main_window, tmp_path
-):
+def test_epub_annotation_follows_chapter_id_after_spine_reorder(qtbot, main_window, tmp_path):
     """Реэкспорт с переупорядоченным spine: заметка находит главу по id."""
     docs = {
         "text/ch1.xhtml": xhtml("<h1>Глава 1. Химик</h1><p>Химик дома.</p>"),
-        "text/ch2.xhtml": xhtml(
-            "<h2>Сигнала не было</h2><p>Сигнала не было, только тишина.</p>"
-        ),
+        "text/ch2.xhtml": xhtml("<h2>Сигнала не было</h2><p>Сигнала не было, только тишина.</p>"),
     }
     path = tmp_path / "demo.epub"
     path.write_bytes(make_epub_bytes(docs, spine_order=["text/ch1.xhtml", "text/ch2.xhtml"]))
@@ -155,9 +149,7 @@ def test_epub_annotation_follows_chapter_id_after_spine_reorder(
     assert annotation is not None and annotation.chapter_index == 1
 
     # Тот же файл по тому же пути, но главы поменялись местами в spine.
-    path.write_bytes(
-        make_epub_bytes(docs, spine_order=["text/ch2.xhtml", "text/ch1.xhtml"])
-    )
+    path.write_bytes(make_epub_bytes(docs, spine_order=["text/ch2.xhtml", "text/ch1.xhtml"]))
     assert main_window.load_book(str(path)) is True
     reopened = main_window.open_reader()
     assert reopened is not None
@@ -199,9 +191,7 @@ def test_analytics_groups_micro_chapters(qtbot, main_window, config):
     assert window._chapters[-1].title == "Главы 246–250"
 
 
-def test_broken_epub_shows_error_and_loads_nothing(
-    qtbot, main_window, tmp_path, monkeypatch
-):
+def test_broken_epub_shows_error_and_loads_nothing(qtbot, main_window, tmp_path, monkeypatch):
     errors = []
     monkeypatch.setattr(
         QMessageBox,

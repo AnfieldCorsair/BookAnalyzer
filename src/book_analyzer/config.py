@@ -56,10 +56,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
 # ui.theme строит из них QSS для Dark/Light/Sepia.
 DEFAULT_THEMES: dict[str, dict[str, str]] = {
     "Dark": {
-        "bg_main": "#2b2b2b", "fg_main": "#e0e0e0",
-        "bg_entry": "#404040", "fg_entry": "#ffffff",
-        "bg_text": "#1e1e1e", "fg_text": "#d4d4d4",
-        "btn_bg": "#505050", "btn_fg": "#aaaaaa",
+        "bg_main": "#2b2b2b",
+        "fg_main": "#e0e0e0",
+        "bg_entry": "#404040",
+        "fg_entry": "#ffffff",
+        "bg_text": "#1e1e1e",
+        "fg_text": "#d4d4d4",
+        "btn_bg": "#505050",
+        "btn_fg": "#aaaaaa",
         "btn_fg_active": "#ffffff",
         "select_bg": "#2a5d8f",
         "highlight": "#3a3a3a",
@@ -69,10 +73,14 @@ DEFAULT_THEMES: dict[str, dict[str, str]] = {
         "scroll_active": "#808080",
     },
     "Sepia": {
-        "bg_main": "#f4ecd8", "fg_main": "#5b4636",
-        "bg_entry": "#e8dec0", "fg_entry": "#3e2f24",
-        "bg_text": "#fdf6e3", "fg_text": "#3e2f24",
-        "btn_bg": "#dcc8a0", "btn_fg": "#8b7666",
+        "bg_main": "#f4ecd8",
+        "fg_main": "#5b4636",
+        "bg_entry": "#e8dec0",
+        "fg_entry": "#3e2f24",
+        "bg_text": "#fdf6e3",
+        "fg_text": "#3e2f24",
+        "btn_bg": "#dcc8a0",
+        "btn_fg": "#8b7666",
         "btn_fg_active": "#3e2f24",
         "select_bg": "#c19e68",
         "highlight": "#e4d6b6",
@@ -82,10 +90,14 @@ DEFAULT_THEMES: dict[str, dict[str, str]] = {
         "scroll_active": "#cbb080",
     },
     "Light": {
-        "bg_main": "#f0f0f0", "fg_main": "#000000",
-        "bg_entry": "#ffffff", "fg_entry": "#000000",
-        "bg_text": "#ffffff", "fg_text": "#000000",
-        "btn_bg": "#e1e1e1", "btn_fg": "#777777",
+        "bg_main": "#f0f0f0",
+        "fg_main": "#000000",
+        "bg_entry": "#ffffff",
+        "fg_entry": "#000000",
+        "bg_text": "#ffffff",
+        "fg_text": "#000000",
+        "btn_bg": "#e1e1e1",
+        "btn_fg": "#777777",
         "btn_fg_active": "#000000",
         "select_bg": "#4a90e2",
         "highlight": "#dcdcdc",
@@ -263,11 +275,7 @@ class ConfigManager:
                 return words
         legacy = self.config.get("keyword")
         if isinstance(legacy, str):
-            words = [
-                part.strip()
-                for part in re.split(r"[,;]", legacy)
-                if part.strip()
-            ]
+            words = [part.strip() for part in re.split(r"[,;]", legacy) if part.strip()]
             if words:
                 return words
         return ["глава"]
@@ -277,9 +285,7 @@ class ConfigManager:
         cleaned = [str(part).strip() for part in words if str(part).strip()]
         if not cleaned:
             cleaned = ["глава"]
-        self.set_many(
-            {"keywords": cleaned, "keyword": ", ".join(cleaned)}
-        )
+        self.set_many({"keywords": cleaned, "keyword": ", ".join(cleaned)})
 
     def chapter_options(self) -> dict[str, Any]:
         """Опции разбиения на главы для ``core.split_chapters`` одним вызовом."""
@@ -309,9 +315,7 @@ class ConfigManager:
         y_pos: float,
         chapter_id: str = "",
     ) -> None:
-        if "bookmarks" not in self.config or not isinstance(
-            self.config["bookmarks"], dict
-        ):
+        if "bookmarks" not in self.config or not isinstance(self.config["bookmarks"], dict):
             self.config["bookmarks"] = {}
         bookmark: dict[str, Any] = {
             "chapter": chapter_idx,
@@ -334,9 +338,7 @@ class ConfigManager:
         entry = data.get(filepath)
         return dict(entry) if isinstance(entry, dict) else None
 
-    def set_book_typography(
-        self, filepath: str, values: dict[str, Any]
-    ) -> dict[str, Any]:
+    def set_book_typography(self, filepath: str, values: dict[str, Any]) -> dict[str, Any]:
         """Слить значения типографики книги в конфиг; вернуть запись книги."""
         data = self.config.get("book_typography")
         if not isinstance(data, dict):

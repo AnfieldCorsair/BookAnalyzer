@@ -127,9 +127,7 @@ def test_edit_flow_updates_and_jumps(qtbot, loaded_window, monkeypatch):
     assert annotation is not None
 
     jumps = []
-    monkeypatch.setattr(
-        reader, "jump_to_annotation", lambda aid: jumps.append(aid) or True
-    )
+    monkeypatch.setattr(reader, "jump_to_annotation", lambda aid: jumps.append(aid) or True)
     monkeypatch.setattr(
         reader,
         "_prompt_annotation",
@@ -153,9 +151,7 @@ def test_edit_flow_cancel_changes_nothing(qtbot, loaded_window, monkeypatch):
     assert annotation is not None
 
     jumps = []
-    monkeypatch.setattr(
-        reader, "jump_to_annotation", lambda aid: jumps.append(aid) or True
-    )
+    monkeypatch.setattr(reader, "jump_to_annotation", lambda aid: jumps.append(aid) or True)
     monkeypatch.setattr(reader, "_prompt_annotation", lambda **kw: None)
     reader._edit_annotation(annotation)
 

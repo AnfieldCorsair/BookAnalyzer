@@ -116,11 +116,7 @@ class ReadingStore:
         compacted: list[ReadingSession] = []
         for session in self._sessions:
             started = parse_iso_datetime(session.started_at)
-            if (
-                started is None
-                or started >= cutoff
-                or len(session.segments) <= 1
-            ):
+            if started is None or started >= cutoff or len(session.segments) <= 1:
                 compacted.append(session)
                 continue
             first = session.segments[0]

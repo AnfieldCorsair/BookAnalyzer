@@ -20,9 +20,7 @@ def _ann(ann_id, quote, note=""):
 
 
 def _store(tmp_path):
-    return AnnotationStore(
-        tmp_path / "annotations.json", tmp_path / "annotations_undo.json"
-    )
+    return AnnotationStore(tmp_path / "annotations.json", tmp_path / "annotations_undo.json")
 
 
 def _ids(store):

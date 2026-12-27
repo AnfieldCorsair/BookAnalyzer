@@ -108,11 +108,7 @@ def _zip_fb2_member(data: bytes) -> bytes | None:
     infos = archive.infolist()
     if sum(info.file_size for info in infos) > MAX_FB2_UNPACKED_SIZE:
         raise Fb2Error("FB2 слишком большой после распаковки")
-    members = [
-        info
-        for info in infos
-        if posixpath.splitext(info.filename)[1].casefold() == ".fb2"
-    ]
+    members = [info for info in infos if posixpath.splitext(info.filename)[1].casefold() == ".fb2"]
     if not members:
         return None
     member = _pick_zip_member(archive, members)
@@ -151,9 +147,7 @@ def _member_book_title(xml_bytes: bytes) -> str:
     return _norm_text(book_title) if book_title is not None else ""
 
 
-def _pick_zip_member(
-    archive: zipfile.ZipFile, members: list[zipfile.ZipInfo]
-) -> zipfile.ZipInfo:
+def _pick_zip_member(archive: zipfile.ZipFile, members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo:
     """Выбрать .fb2 внутри ZIP: сначала имя файла по title-info, иначе самый большой.
 
     Архивы с несколькими .fb2 (служебный/дубль рядом с настоящим) раньше
@@ -177,8 +171,10 @@ def _pick_zip_member(
             continue
         title_key = _title_key(_member_book_title(raw))
         stem_key = _title_key(posixpath.splitext(posixpath.basename(info.filename))[0])
-        if title_key and stem_key and (
-            stem_key == title_key or stem_key in title_key or title_key in stem_key
+        if (
+            title_key
+            and stem_key
+            and (stem_key == title_key or stem_key in title_key or title_key in stem_key)
         ):
             return info
     return max(members, key=lambda info: info.file_size)
@@ -224,7 +220,9 @@ def _decode_binary(element: ElementTree.Element) -> tuple[bytes, str] | None:
     return decoded, element.get("content-type", "")
 
 
-def _cover_bytes(root: ElementTree.Element, title_info: ElementTree.Element | None) -> tuple[bytes, str] | None:
+def _cover_bytes(
+    root: ElementTree.Element, title_info: ElementTree.Element | None
+) -> tuple[bytes, str] | None:
     """Обложка: coverpage/image → binary по id; иначе первый image/binary.
 
     Fallback нужен книгам без coverpage (или с битой ссылкой на него):
@@ -282,11 +280,7 @@ def _section_lines(section: ElementTree.Element) -> list[str]:
         elif name == "table":
             for row in child.iter():
                 if _local(row.tag) == "tr":
-                    cells = [
-                        _norm_text(cell)
-                        for cell in row
-                        if _local(cell.tag) in ("td", "th")
-                    ]
+                    cells = [_norm_text(cell) for cell in row if _local(cell.tag) in ("td", "th")]
                     if cells:
                         lines.append(" | ".join(cells))
         elif name == "image":
@@ -325,9 +319,7 @@ def _main_bodies(root: ElementTree.Element) -> list[ElementTree.Element]:
     return [body for body in bodies if _body_name(body) != "notes"]
 
 
-def _append_section_chapters(
-    section: ElementTree.Element, chapters: list[Chapter]
-) -> None:
+def _append_section_chapters(section: ElementTree.Element, chapters: list[Chapter]) -> None:
     """Секция — глава; вложенные секции — свои главы следом (pre-order).
 
     Секция без собственного текста (только вложенные) главы не даёт,
@@ -337,9 +329,7 @@ def _append_section_chapters(
     content = "\n\n".join(_section_lines(section)).strip()
     if content:
         chapter_title = _section_title(section) or f"Глава {len(chapters) + 1}"
-        chapters.append(
-            Chapter(chapter_title, content, chapter_id=section.get("id", ""))
-        )
+        chapters.append(Chapter(chapter_title, content, chapter_id=section.get("id", "")))
     for child in section:
         if _local(child.tag) == "section":
             _append_section_chapters(child, chapters)

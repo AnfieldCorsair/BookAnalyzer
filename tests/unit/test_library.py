@@ -15,7 +15,7 @@ from book_analyzer.core import (
     sort_records,
     title_from_filename,
 )
-from book_analyzer.library_store import LibraryStore
+from book_analyzer.library_store import LibraryStore, normalize_book_path
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-payload"
 
@@ -34,8 +34,14 @@ def epub_with_cover():
 
 def test_record_roundtrip_and_strict_from_dict():
     record = build_record(
-        book_id="abc", path="/books/x.epub", title="Книга", author="Автор",
-        format="epub", chapters=3, words=100, size_bytes=42,
+        book_id="abc",
+        path="/books/x.epub",
+        title="Книга",
+        author="Автор",
+        format="epub",
+        chapters=3,
+        words=100,
+        size_bytes=42,
         now="2026-01-01T00:00:00+00:00",
     )
     assert BookRecord.from_dict(record.to_dict()) == record
@@ -58,12 +64,17 @@ def test_build_record_title_fallback_and_sorting():
     record = build_record(book_id="id", path="/books/my-book.txt", text="Глава 1\nТекст.")
     assert record.title == "my book"
     records = [
-        build_record(book_id="1", path="/a.txt", title="Бета", author="Яков",
-                     now="2026-01-02T00:00:00+00:00"),
-        build_record(book_id="2", path="/b.txt", title="Альфа", author="Анна",
-                     now="2026-01-03T00:00:00+00:00"),
-        build_record(book_id="3", path="/c.txt", title="Гамма",
-                     now="2026-01-01T00:00:00+00:00"),
+        build_record(
+            book_id="1", path="/a.txt", title="Бета", author="Яков", now="2026-01-02T00:00:00+00:00"
+        ),
+        build_record(
+            book_id="2",
+            path="/b.txt",
+            title="Альфа",
+            author="Анна",
+            now="2026-01-03T00:00:00+00:00",
+        ),
+        build_record(book_id="3", path="/c.txt", title="Гамма", now="2026-01-01T00:00:00+00:00"),
     ]
     assert [r.book_id for r in sort_records(records, "recent")] == ["2", "1", "3"]
     assert [r.book_id for r in sort_records(records, "title")] == ["2", "1", "3"]
@@ -75,22 +86,25 @@ def test_build_record_title_fallback_and_sorting():
 
 
 def _record(book_id="id1", path="/books/a.txt", **kw):
-    return build_record(book_id=book_id, path=path, title="Книга", now="2026-01-01T00:00:00+00:00", **kw)
+    return build_record(
+        book_id=book_id, path=path, title="Книга", now="2026-01-01T00:00:00+00:00", **kw
+    )
 
 
 def test_store_upsert_dedup_by_book_id_and_path(tmp_path):
     store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
     store.upsert(_record())
     # Тот же book_id, другой путь (книгу перенесли) — одна запись, новый путь.
-    moved = store.upsert(
-        _record(path="/books/moved/a.txt"), now="2026-01-02T00:00:00+00:00"
-    )
+    # Путь — настоящий абсолютный: захардкоженный "/books/…" на Windows
+    # резолвится от текущего диска и тест становится платформенно-зависимым.
+    moved_path = str(tmp_path / "moved" / "a.txt")
+    moved = store.upsert(_record(path=moved_path), now="2026-01-02T00:00:00+00:00")
     assert len(store.list_books()) == 1
-    assert moved.path == "/books/moved/a.txt"
+    assert moved.path == normalize_book_path(moved_path)
     assert moved.added_at.startswith("2026-01-01")
     assert moved.last_opened_at.startswith("2026-01-02")
     # Новый book_id по тому же пути (файл изменился) — заменяет, а не дублирует.
-    store.upsert(_record(book_id="id2", path="/books/moved/a.txt"))
+    store.upsert(_record(book_id="id2", path=moved_path))
     assert [r.book_id for r in store.list_books()] == ["id2"]
     # Перезачитанное с диска состояние совпадает.
     reloaded = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
@@ -193,9 +207,7 @@ def test_read_book_full_detailed_epub_and_txt(tmp_path):
 
 
 def test_record_collection_roundtrip_and_legacy_default():
-    record = build_record(
-        book_id="id", path="/books/a.txt", title="Книга", collection="Фантастика"
-    )
+    record = build_record(book_id="id", path="/books/a.txt", title="Книга", collection="Фантастика")
     assert BookRecord.from_dict(record.to_dict()) == record
     legacy = record.to_dict()
     del legacy["collection"]  # записи формата до коллекций
@@ -210,7 +222,12 @@ def test_iter_book_files_recursive_sorted(tmp_path):
     sub.mkdir()
     (sub / "c.txt").write_text("текст", encoding="utf-8")
     found = iter_book_files(tmp_path)
-    assert [p.name for p in found] == ["A.TXT", "b.epub", "notes.md", "c.txt"]  # #18: .md теперь тоже книга
+    assert [p.name for p in found] == [
+        "A.TXT",
+        "b.epub",
+        "notes.md",
+        "c.txt",
+    ]  # #18: .md теперь тоже книга
     assert iter_book_files(tmp_path / "нет-такой") == []
 
 
@@ -253,8 +270,14 @@ def test_find_file_by_book_id_in_known_folders(tmp_path):
 def test_update_path_preserves_metadata(tmp_path):
     store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
     record = build_record(
-        book_id="abc", path="/old/book.epub", title="Книга", author="Автор",
-        format="epub", chapters=3, words=100, size_bytes=42,
+        book_id="abc",
+        path="/old/book.epub",
+        title="Книга",
+        author="Автор",
+        format="epub",
+        chapters=3,
+        words=100,
+        size_bytes=42,
         now="2026-01-01T00:00:00+00:00",
     )
     record = store.upsert(record, now="2026-01-01T00:00:00+00:00")
@@ -300,7 +323,8 @@ def test_library_save_tmp_name_contains_pid(tmp_path, monkeypatch):
 
     store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
     store.upsert(
-        build_record(book_id="x1", path="/b/x.txt", title="X", now="2026-01-01T00:00:00+00:00"), save=False
+        build_record(book_id="x1", path="/b/x.txt", title="X", now="2026-01-01T00:00:00+00:00"),
+        save=False,
     )
     seen = []
 

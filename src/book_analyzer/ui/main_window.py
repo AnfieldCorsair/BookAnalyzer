@@ -123,9 +123,7 @@ class _FolderImportWorker(QObject):
                 self._folder,
                 collection=self._collection,
                 nested=self._nested,
-                progress=lambda done, total, path: self.progress.emit(
-                    done, total, str(path)
-                ),
+                progress=lambda done, total, path: self.progress.emit(done, total, str(path)),
                 cancel_requested=self._cancelled.is_set,
                 refresh_ui=False,
             )
@@ -241,9 +239,7 @@ class MainWindow(QMainWindow):
         library_controls = QHBoxLayout()
         self.library_search_edit = QLineEdit()
         self.library_search_edit.setObjectName("librarySearchEdit")
-        self.library_search_edit.setPlaceholderText(
-            "Поиск по названию, автору, пути, заметкам…"
-        )
+        self.library_search_edit.setPlaceholderText("Поиск по названию, автору, пути, заметкам…")
         self.library_search_edit.textChanged.connect(
             lambda _text: self._library_search_timer.start()
         )
@@ -314,15 +310,9 @@ class MainWindow(QMainWindow):
         self.recent_books_list.setGridSize(QSize(198, 238))
         self.recent_books_list.setMinimumHeight(238)
         self.recent_books_list.setMaximumHeight(238)
-        self.recent_books_list.setContextMenuPolicy(
-            Qt.ContextMenuPolicy.CustomContextMenu
-        )
-        self.recent_books_list.customContextMenuRequested.connect(
-            self._on_library_context_menu
-        )
-        self.recent_books_list.itemDoubleClicked.connect(
-            self._on_recent_double_clicked
-        )
+        self.recent_books_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.recent_books_list.customContextMenuRequested.connect(self._on_library_context_menu)
+        self.recent_books_list.itemDoubleClicked.connect(self._on_recent_double_clicked)
         library_layout.addWidget(self.recent_books_list)
         self.library_empty_label = QLabel("Библиотека пуста — загрузите книгу")
         self.library_empty_label.setObjectName("libraryEmptyLabel")
@@ -446,9 +436,7 @@ class MainWindow(QMainWindow):
             and len(loaded.chapter_spans) == len(chapters)
             else None
         )
-        self.filename_label.setText(
-            Path(filepath).name if filepath else "Файл не выбран"
-        )
+        self.filename_label.setText(Path(filepath).name if filepath else "Файл не выбран")
         stats = basic_stats(text)
         self.stat_labels["chars"].setText(format_int(stats.chars))
         self.stat_labels["words"].setText(format_int(stats.words))
@@ -468,9 +456,7 @@ class MainWindow(QMainWindow):
                 else len(split_chapters(text, keyword, mode=toc_mode, pattern=toc_pattern))
             )
             if record_recent:
-                self._record_recent_book(
-                    filepath, chapters=chapters_count, words=stats.words
-                )
+                self._record_recent_book(filepath, chapters=chapters_count, words=stats.words)
             if record_library:
                 self._upsert_library_book(
                     filepath,
@@ -481,9 +467,7 @@ class MainWindow(QMainWindow):
                 )
 
     def _refresh_bookmark_button(self) -> None:
-        has_bookmark = bool(
-            self._filepath and self._config.get_bookmark(self._filepath)
-        )
+        has_bookmark = bool(self._filepath and self._config.get_bookmark(self._filepath))
         self.continue_button.setVisible(has_bookmark)
 
     # --- Недавние книги и автопродолжение ---------------------------------------
@@ -492,7 +476,11 @@ class MainWindow(QMainWindow):
         self, filepath: str, chapters: int | None = None, words: int | None = None
     ) -> None:
         recent = self._config.get("recent_books")
-        paths = [p for p in recent if isinstance(p, str) and p != filepath] if isinstance(recent, list) else []
+        paths = (
+            [p for p in recent if isinstance(p, str) and p != filepath]
+            if isinstance(recent, list)
+            else []
+        )
         paths.insert(0, filepath)
         values: dict[str, object] = {
             "recent_books": paths[:10],
@@ -529,7 +517,6 @@ class MainWindow(QMainWindow):
                 size_bytes=Path(path).stat().st_size,
             )
         return read_book_full_detailed(path)
-
 
     def _seed_library_from_recent(self, *, force: bool = False) -> int:
         """Перенести недавние книги (``recent_books``) в библиотеку.
@@ -598,9 +585,7 @@ class MainWindow(QMainWindow):
         """Ручное пересидирование: дополнить библиотеку книгами из недавних."""
         added = self._seed_library_from_recent(force=True)
         self._refresh_recent_books()
-        self.statusBar().showMessage(
-            f"В библиотеку добавлено книг из недавних: {added}", 5000
-        )
+        self.statusBar().showMessage(f"В библиотеку добавлено книг из недавних: {added}", 5000)
 
     def _upsert_library_book(
         self,
@@ -641,9 +626,7 @@ class MainWindow(QMainWindow):
                 if fmt in ("epub", "fb2"):
                     try:
                         raw = path.read_bytes()
-                        cover_data = (
-                            extract_cover(raw) if fmt == "epub" else parse_fb2(raw).cover
-                        )
+                        cover_data = extract_cover(raw) if fmt == "epub" else parse_fb2(raw).cover
                     except Exception:  # noqa: BLE001 - обложка не должна ломать загрузку
                         cover_data = None
             record = build_record(
@@ -681,14 +664,10 @@ class MainWindow(QMainWindow):
             self._cover_pixmaps.pop(record.custom_cover, None)
             self._placeholder_pixmaps.pop(record.book_id, None)
         recent = self._config.get("recent_books")
-        remaining = (
-            [p for p in recent if p not in keys] if isinstance(recent, list) else []
-        )
+        remaining = [p for p in recent if p not in keys] if isinstance(recent, list) else []
         meta = self._config.get("book_meta")
         book_meta = (
-            {k: v for k, v in meta.items() if k not in keys}
-            if isinstance(meta, dict)
-            else {}
+            {k: v for k, v in meta.items() if k not in keys} if isinstance(meta, dict) else {}
         )
         values: dict[str, object] = {
             "recent_books": remaining,
@@ -740,9 +719,7 @@ class MainWindow(QMainWindow):
         updated = self._library.update_path(record.book_id, str(candidate))
         if updated is None:
             return False
-        self._config.set_many(
-            {"last_book": str(candidate)}
-        )
+        self._config.set_many({"last_book": str(candidate)})
         self._refresh_recent_books()
         return True
 
@@ -758,26 +735,19 @@ class MainWindow(QMainWindow):
     def _on_relink_book(self, record: BookRecord) -> None:
         """Диалог перепривязки: авто-подбор по хэшу, иначе ручной выбор файла."""
         if self._find_and_relink_missing(record):
-            self.statusBar().showMessage(
-                f"Книга снова найдена: {record.display_title}", 5000
-            )
+            self.statusBar().showMessage(f"Книга снова найдена: {record.display_title}", 5000)
             return
-        start_dir = (
-            str(Path(record.path).parent) if record.path else str(Path.home())
-        )
+        start_dir = str(Path(record.path).parent) if record.path else str(Path.home())
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Найти файл книги",
             start_dir,
-            "Книги (*.txt *.epub *.fb2 *.zip *.md *.html *.htm "
-            "*.docx *.odt *.rtf);;Все файлы (*)",
+            "Книги (*.txt *.epub *.fb2 *.zip *.md *.html *.htm *.docx *.odt *.rtf);;Все файлы (*)",
         )
         if not path:
             return
         if self.relink_missing_book(record, path):
-            self.statusBar().showMessage(
-                f"Книга снова найдена: {record.display_title}", 5000
-            )
+            self.statusBar().showMessage(f"Книга снова найдена: {record.display_title}", 5000)
         else:
             QMessageBox.warning(
                 self,
@@ -794,9 +764,7 @@ class MainWindow(QMainWindow):
         path = self._library.custom_cover_path(record) or self._library.cover_path(record)
         return self._pixmap_for_cover_name(name, path)
 
-    def _pixmap_for_cover_name(
-        self, name: str, path: Path | None
-    ) -> QPixmap | None:
+    def _pixmap_for_cover_name(self, name: str, path: Path | None) -> QPixmap | None:
         """Кэшированный пиксмап файла обложки (None — файла нет/битый)."""
         if not name:
             return None
@@ -853,9 +821,7 @@ class MainWindow(QMainWindow):
                 painter.drawText(
                     inner.adjusted(0, 0, 0, -104),
                     Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter,
-                    metrics.elidedText(
-                        author, Qt.TextElideMode.ElideRight, inner.width()
-                    ),
+                    metrics.elidedText(author, Qt.TextElideMode.ElideRight, inner.width()),
                 )
                 painter.drawLine(24, 24, 72, 24)
             # Название по центру с переносом по ширине.
@@ -923,7 +889,9 @@ class MainWindow(QMainWindow):
                 chapter = int(bookmark.get("chapter", 0)) + 1
             except (TypeError, ValueError):
                 chapter = 1
-            progress = f"глава {chapter} из {record.chapters}" if record.chapters else f"глава {chapter}"
+            progress = (
+                f"глава {chapter} из {record.chapters}" if record.chapters else f"глава {chapter}"
+            )
             if record.chapters:
                 try:
                     yview = float(bookmark.get("yview", 0.0))
@@ -1033,9 +1001,7 @@ class MainWindow(QMainWindow):
         keyword = chapter_options["keyword"]
         toc_mode = chapter_options["mode"]
         toc_pattern = chapter_options["pattern"]
-        base_collection = (
-            folder_path.name if collection is None else collection.strip()
-        )
+        base_collection = folder_path.name if collection is None else collection.strip()
         added = updated = skipped = 0
         errors: list[tuple[str, str]] = []
         recollect: dict[str, str] = {}
@@ -1172,14 +1138,10 @@ class MainWindow(QMainWindow):
         if choice is None:
             return
         collection, nested = choice
-        thread, worker = self.start_folder_import(
-            folder, collection=collection, nested=nested
-        )
+        thread, worker = self.start_folder_import(folder, collection=collection, nested=nested)
         self._import_thread = thread
         self._import_worker = worker
-        progress = QProgressDialog(
-            "Импорт книг…", "Отменить", 0, 0, self
-        )
+        progress = QProgressDialog("Импорт книг…", "Отменить", 0, 0, self)
         progress.setWindowTitle("Импорт папки")
         progress.setModal(True)
         progress.setMinimumDuration(0)
@@ -1261,9 +1223,7 @@ class MainWindow(QMainWindow):
                 try:
                     covers[cover_path.name] = cover_path.read_bytes()
                 except OSError as exc:
-                    logger.warning(
-                        "Обложка %s не прочитана для бэкапа: %s", cover_path, exc
-                    )
+                    logger.warning("Обложка %s не прочитана для бэкапа: %s", cover_path, exc)
         annotations = AnnotationStore(self._config.annotations_path).all()
         config_meta: dict[str, object] = {}
         for key in self._BACKUP_CONFIG_META_KEYS:
@@ -1296,9 +1256,7 @@ class MainWindow(QMainWindow):
         covers_dir = self._library.covers_dir
         pre_existing_covers: set[str] = set()
         if covers_dir.is_dir():
-            pre_existing_covers = {
-                entry.name for entry in covers_dir.iterdir() if entry.is_file()
-            }
+            pre_existing_covers = {entry.name for entry in covers_dir.iterdir() if entry.is_file()}
         written_covers: list[str] = []
         covers_written = 0
         for name, blob in data.covers.items():
@@ -1329,8 +1287,7 @@ class MainWindow(QMainWindow):
                         (covers_dir / name).unlink(missing_ok=True)
             self._library.load()
             warnings.append(
-                "Библиотека не сохранена — импорт отменён, "
-                "только что записанные обложки удалены"
+                "Библиотека не сохранена — импорт отменён, только что записанные обложки удалены"
             )
             return BackupImportSummary(
                 skipped_books=data.skipped_books,
@@ -1363,11 +1320,7 @@ class MainWindow(QMainWindow):
         """Слить журнал чтения из бэкапа по id сессий; вернуть число добавленных."""
         if not sessions:
             return 0
-        existing_ids = {
-            session.id
-            for session in self._reading_store.list_sessions()
-            if session.id
-        }
+        existing_ids = {session.id for session in self._reading_store.list_sessions() if session.id}
         added = 0
         for session in sessions:
             if session.id and session.id in existing_ids:
@@ -1413,9 +1366,7 @@ class MainWindow(QMainWindow):
             current = self._config.get("recent_books")
             current_list = list(current) if isinstance(current, list) else []
             merged_recent = current_list + [
-                path
-                for path in recent
-                if isinstance(path, str) and path not in current_list
+                path for path in recent if isinstance(path, str) and path not in current_list
             ]
             updates["recent_books"] = merged_recent
         if updates:
@@ -1555,9 +1506,7 @@ class MainWindow(QMainWindow):
             text = session.title.strip().casefold()
             if text and session.book_id:
                 haystacks.setdefault(session.book_id, []).append(text)
-        self._search_extra_haystacks = {
-            key: " ".join(parts) for key, parts in haystacks.items()
-        }
+        self._search_extra_haystacks = {key: " ".join(parts) for key, parts in haystacks.items()}
         self._search_index_sig = sig
         return self._search_extra_haystacks
 
@@ -1566,15 +1515,15 @@ class MainWindow(QMainWindow):
         record: BookRecord, query: str, extra_haystacks: dict[str, str]
     ) -> bool:
         """Найти ли карточку запросом: метаданные + заметки + журнал чтения."""
-        if query in f"{record.display_title} {record.title} {record.display_author} {record.author} {record.path}".casefold():
+        if (
+            query
+            in f"{record.display_title} {record.title} {record.display_author} {record.author} {record.path}".casefold()
+        ):
             return True
         extra = extra_haystacks.get(record.book_id, "")
         if record.path:
-            extra += extra_haystacks.get(
-                "path:" + normalize_book_path(record.path), ""
-            )
+            extra += extra_haystacks.get("path:" + normalize_book_path(record.path), "")
         return query in extra
-
 
     _PATH_EXISTS_TTL_SECONDS = 10.0
 
@@ -1615,9 +1564,7 @@ class MainWindow(QMainWindow):
         for record in records:
             if collection_filter is not None and record.collection != collection_filter:
                 continue
-            if query and not self._record_matches_query(
-                record, query, extra_haystacks
-            ):
+            if query and not self._record_matches_query(record, query, extra_haystacks):
                 continue
             item = QListWidgetItem(self._library_item_text(record))
             item.setIcon(self._cover_icon(record))
@@ -1714,9 +1661,7 @@ class MainWindow(QMainWindow):
         dialog = BookPropertiesDialog(
             record,
             self._cover_pixmap(record),
-            self._pixmap_for_cover_name(
-                record.cover, self._library.cover_path(record)
-            ),
+            self._pixmap_for_cover_name(record.cover, self._library.cover_path(record)),
             self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1727,10 +1672,7 @@ class MainWindow(QMainWindow):
         action, pending = dialog.cover_action()
         cover_failed = False
         if action == "set" and pending is not None:
-            cover_failed = (
-                self._library.set_custom_cover(book_id, pending[0], pending[1])
-                is None
-            )
+            cover_failed = self._library.set_custom_cover(book_id, pending[0], pending[1]) is None
         elif action == "clear":
             self._library.clear_custom_cover(book_id)
         for name in (record.cover, record.custom_cover):
@@ -1751,9 +1693,7 @@ class MainWindow(QMainWindow):
                 8000,
             )
         else:
-            self.statusBar().showMessage(
-                f"Свойства книги «{shown_title}» сохранены", 5000
-            )
+            self.statusBar().showMessage(f"Свойства книги «{shown_title}» сохранены", 5000)
 
     def closeEvent(self, event) -> None:
         """Не выходить молча с несохранённым конфигом (ошибка записи)."""
@@ -1762,8 +1702,7 @@ class MainWindow(QMainWindow):
             answer = QMessageBox.question(
                 self,
                 "Настройки не сохранены",
-                f"Не удалось сохранить конфиг:\n{error}\n\n"
-                "Выйти без сохранения этих изменений?",
+                f"Не удалось сохранить конфиг:\n{error}\n\nВыйти без сохранения этих изменений?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1811,6 +1750,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._restore_last_book)
 
     def _restore_last_book(self) -> None:
+        if self._filepath:
+            return  # книга уже загружена явно (позиционный аргумент main)
         last = self._config.get("last_book")
         if not isinstance(last, str) or not Path(last).is_file():
             return
@@ -1947,9 +1888,7 @@ class MainWindow(QMainWindow):
         if reader is None:
             return
         reader.search_edit.setText(query)
-        hits = reader.run_global_search(
-            query, whole_word=whole_word, case_sensitive=case_sensitive
-        )
+        hits = reader.run_global_search(query, whole_word=whole_word, case_sensitive=case_sensitive)
         target = next((hit for hit in hits if hit.offset == offset), None)
         if target is None and hits:
             target = hits[0]
@@ -1995,8 +1934,7 @@ class MainWindow(QMainWindow):
         инвалидировать уже посчитанные окна.
         """
         fingerprint = tuple(
-            (c.chapter_id, c.title, len(c.content))
-            for c in (self._book_chapters or ())
+            (c.chapter_id, c.title, len(c.content)) for c in (self._book_chapters or ())
         )
         return (
             self._filepath,
@@ -2123,9 +2061,7 @@ class MainWindow(QMainWindow):
                 self._stack.addWidget(analytics)
             self._stack.setCurrentWidget(analytics)
             return analytics
-        analytics = AnalyticsWindow(
-            self, self._text, self._config, chapters=self._book_chapters
-        )
+        analytics = AnalyticsWindow(self, self._text, self._config, chapters=self._book_chapters)
         analytics.back_requested.connect(self._show_home)
         analytics.word_activated.connect(self._open_reader_with_query)
         self._analytics_window = analytics
