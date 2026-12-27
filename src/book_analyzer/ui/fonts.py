@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import struct
 import sys
@@ -20,6 +21,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication, QComboBox
+
+logger = logging.getLogger(__name__)
 
 FONT_EXTENSIONS = (".ttf", ".otf", ".ttc")
 # Встроенные семейства в начале списка выбора — одинаковый вид на любой ОС.
@@ -99,8 +102,12 @@ def ensure_fonts_registered(config: object | None = None) -> None:
     register_fonts_in(bundled_fonts_dir())
     fonts_dir = getattr(config, "fonts_dir", None)
     if fonts_dir is not None:
-        Path(fonts_dir).mkdir(parents=True, exist_ok=True)
-        register_fonts_in(Path(fonts_dir))
+        try:
+            Path(fonts_dir).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # недоступная папка не должна ронять старт
+            logger.warning("Не удалось создать папку шрифтов %s: %s", fonts_dir, exc)
+        else:
+            register_fonts_in(Path(fonts_dir))
     interface_size: int | None = None
     get = getattr(config, "get", None)
     if callable(get):
