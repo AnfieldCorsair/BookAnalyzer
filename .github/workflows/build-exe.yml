@@ -69,6 +69,24 @@ jobs:
         run: |
           & dist/BookAnalyzer/BookAnalyzer.exe --version
           & dist/BookAnalyzer/BookAnalyzer.exe --smoke-test
+      - name: Stage license texts
+        shell: pwsh
+        run: |
+          # Hardening (бета): тексты лицензий Qt/PySide6, шрифтов и приложения
+          # (+ опционально метаданные/SBOM PySide6 и лицензии PyInstaller из
+          # site-packages) — каталогом licenses/ в ZIP сборки.
+          $dest = "dist/BookAnalyzer/licenses"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item LICENSE "$dest/BookAnalyzer-LICENSE.txt"
+          Copy-Item licenses/LGPL-3.0.txt, licenses/GPL-3.0.txt, licenses/GPL-2.0.txt, licenses/README-licenses.txt $dest
+          Copy-Item src/book_analyzer/assets/fonts/OFL-Literata.txt, src/book_analyzer/assets/fonts/OFL-PTSerif.txt $dest
+          $site = python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])"
+          $meta = Get-ChildItem "$site/pyside6_essentials-*.dist-info/METADATA" | Select-Object -First 1
+          if ($meta) { Copy-Item $meta.FullName "$dest/PySide6-METADATA.txt" }
+          $sbom = Get-ChildItem "$site/pyside6_essentials-*.dist-info/sboms/*.spdx.json" | Select-Object -First 1
+          if ($sbom) { Copy-Item $sbom.FullName "$dest/PySide6-SBOM.spdx.json" }
+          Get-ChildItem "$site/PyInstaller-*.dist-info/licenses/*" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $dest }
+          Get-ChildItem $dest | Select-Object Name, Length
       - name: Archive and checksum
         id: archive
         shell: pwsh

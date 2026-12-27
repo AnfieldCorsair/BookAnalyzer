@@ -1,5 +1,6 @@
 """Волна B: журнал чтения — стор, сегменты, дневные агрегаты, серии, цели."""
 
+import json
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
@@ -78,6 +79,14 @@ def test_store_tolerant_corrupt_and_version(tmp_path):
 
     path.write_text('{"version": 99, "sessions": []}', encoding="utf-8")
     assert ReadingStore(path).list_sessions() == []
+
+
+def test_store_missing_version_read_as_current(tmp_path):
+    # Hardening (бета): без поля version журнал читается как текущий формат.
+    path = tmp_path / "reading_log.json"
+    payload = {"sessions": [_session("s1", "b1", [_seg(TODAY, 0, 10, 0, 0, 50)]).to_dict()]}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert [s.id for s in ReadingStore(path).list_sessions()] == ["s1"]
 
 
 def test_daily_stats_split_at_midnight_and_series():

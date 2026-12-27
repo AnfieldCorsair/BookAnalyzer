@@ -15,6 +15,7 @@ import html
 import posixpath
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from io import BytesIO
 from urllib.parse import unquote
@@ -159,7 +160,10 @@ def _extract_document(raw: bytes) -> tuple[list[str], list[str]]:
     except ElementTree.ParseError:
         return _fallback_lines(raw)
     extractor = _TextExtractor()
-    extractor.walk(root)
+    try:
+        extractor.walk(root)
+    except RecursionError:
+        return _fallback_lines(raw)
     lines, headings = extractor.result()
     if not lines:  # валидный XML, но текст не извлёкся — попробуем грубо
         return _fallback_lines(raw)
@@ -182,7 +186,17 @@ def _find_opf_path(archive: zipfile.ZipFile, names: dict[str, str]) -> str:
     if container_name is not None:
         try:
             root = ElementTree.fromstring(archive.read(container_name))
-        except (ElementTree.ParseError, KeyError, OSError) as exc:
+        except (
+            ElementTree.ParseError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            EOFError,
+            UnicodeDecodeError,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            zlib.error,
+        ) as exc:
             raise EpubError(f"битый META-INF/container.xml: {exc}") from exc
         for element in root.iter():
             if _local(element.tag) == "rootfile":
@@ -235,7 +249,7 @@ def parse_epub(data: bytes) -> EpubBook:
         raise EpubError("не EPUB: отсутствует сигнатура ZIP")
     try:
         archive = zipfile.ZipFile(BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise EpubError(f"не EPUB (битый ZIP): {exc}") from exc
     infos = archive.infolist()
     if sum(info.file_size for info in infos) > MAX_EPUB_UNPACKED_SIZE:
@@ -251,7 +265,15 @@ def parse_epub(data: bytes) -> EpubBook:
     opf_dir = posixpath.dirname(normalized_opf)
     try:
         opf_raw = archive.read(opf_path)
-    except (KeyError, OSError) as exc:
+    except (
+        KeyError,
+        OSError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        NotImplementedError,
+        zlib.error,
+    ) as exc:
         raise EpubError(f"не читается OPF-пакет: {exc}") from exc
     manifest, spine, title, author = _parse_opf(opf_raw)
 
@@ -271,7 +293,15 @@ def parse_epub(data: bytes) -> EpubBook:
             continue
         try:
             raw = archive.read(member)
-        except (KeyError, OSError, RuntimeError):
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            zlib.error,
+        ):
             continue
         lines, headings = _extract_document(raw)
         chapter_title = (
@@ -343,7 +373,7 @@ def extract_cover(data: bytes) -> tuple[bytes, str] | None:
         return None
     try:
         archive = zipfile.ZipFile(BytesIO(data))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, UnicodeDecodeError):
         return None
     infos = archive.infolist()
     names = {posixpath.normpath(info.filename): info for info in infos}
@@ -352,7 +382,16 @@ def extract_cover(data: bytes) -> tuple[bytes, str] | None:
     try:
         opf_path = _find_opf_path(archive, {name: name for name in names})
         opf_raw = archive.read(opf_path)
-    except (EpubError, KeyError, OSError):
+    except (
+        EpubError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        NotImplementedError,
+        zlib.error,
+    ):
         return None
     found = _cover_href(opf_raw)
     if found is None:
@@ -367,7 +406,15 @@ def extract_cover(data: bytes) -> tuple[bytes, str] | None:
         return None
     try:
         cover = archive.read(info.filename)
-    except (KeyError, OSError, RuntimeError):
+    except (
+        KeyError,
+        OSError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        NotImplementedError,
+        zlib.error,
+    ):
         return None
     if not cover:
         return None

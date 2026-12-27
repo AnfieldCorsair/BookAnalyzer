@@ -18,6 +18,7 @@ from __future__ import annotations
 import codecs
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import BytesIO
@@ -248,7 +249,7 @@ def _check_unpacked_size(archive: zipfile.ZipFile) -> None:
 def _zip_archive(data: bytes, what: str) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise ExtractError(f"{what}: не ZIP-архив") from exc
 
 
@@ -256,7 +257,7 @@ def _zip_member_names(data: bytes) -> set[str]:
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
             return {name.casefold() for name in archive.namelist()}
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, UnicodeDecodeError):
         return set()
 
 
@@ -360,7 +361,18 @@ def _docx_to_text(data: bytes) -> str:
         member = names.get("word/document.xml")
         if member is None:
             raise ExtractError("DOCX: нет word/document.xml")
-        raw = archive.read(member)
+        try:
+            raw = archive.read(member)
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            zlib.error,
+        ) as exc:
+            raise ExtractError(f"DOCX: не читается word/document.xml: {exc}") from exc
         extra_parts = [
             names[key]
             for key in sorted(names)
@@ -370,16 +382,27 @@ def _docx_to_text(data: bytes) -> str:
         for part in extra_parts:
             try:
                 extra_raws.append(archive.read(part))
-            except (KeyError, OSError, RuntimeError):
+            except (
+                KeyError,
+                OSError,
+                RuntimeError,
+                EOFError,
+                zipfile.BadZipFile,
+                NotImplementedError,
+                zlib.error,
+            ):
                 continue
     try:
         root = ElementTree.fromstring(raw)
     except ElementTree.ParseError as exc:
         raise ExtractError(f"DOCX: битый document.xml: {exc}") from exc
     paragraphs: list[str] = []
-    _docx_body_lines(root, skip, paragraphs)
-    for extra in extra_raws:
-        paragraphs.extend(_word_part_paragraphs(extra, skip))
+    try:
+        _docx_body_lines(root, skip, paragraphs)
+        for extra in extra_raws:
+            paragraphs.extend(_word_part_paragraphs(extra, skip))
+    except RecursionError as exc:
+        raise ExtractError("DOCX: слишком глубокая вложенность документа") from exc
     return "\n".join(paragraphs)
 
 
@@ -441,7 +464,18 @@ def _odt_to_text(data: bytes) -> str:
         member = names.get("content.xml")
         if member is None:
             raise ExtractError("ODT: нет content.xml")
-        raw = archive.read(member)
+        try:
+            raw = archive.read(member)
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            zlib.error,
+        ) as exc:
+            raise ExtractError(f"ODT: не читается content.xml: {exc}") from exc
     try:
         root = ElementTree.fromstring(raw)
     except ElementTree.ParseError as exc:
@@ -451,17 +485,20 @@ def _odt_to_text(data: bytes) -> str:
     # Элементы внутри сносок основным проходом не собираем (придут строками ниже).
     inside_notes = {id(elem) for note in notes for elem in note.iter()}
     paragraphs: list[str] = []
-    _odt_body_lines(root, skip, inside_notes, paragraphs)
-    # Сноски: тела note (без note-citation) — отдельными строками в конце (#21).
-    for note in notes:
-        note_texts = [
-            _paragraph_text(elem, set())
-            for elem in note.iter()
-            if _localname(elem.tag) in ("p", "h")
-        ]
-        joined = " ".join(text for text in note_texts if text)
-        if joined:
-            paragraphs.append(joined)
+    try:
+        _odt_body_lines(root, skip, inside_notes, paragraphs)
+        # Сноски: тела note (без note-citation) — отдельными строками в конце (#21).
+        for note in notes:
+            note_texts = [
+                _paragraph_text(elem, set())
+                for elem in note.iter()
+                if _localname(elem.tag) in ("p", "h")
+            ]
+            joined = " ".join(text for text in note_texts if text)
+            if joined:
+                paragraphs.append(joined)
+    except RecursionError as exc:
+        raise ExtractError("ODT: слишком глубокая вложенность документа") from exc
     return "\n".join(paragraphs)
 
 
@@ -724,7 +761,16 @@ def _zip_mimetype(data: bytes) -> str:
             for info in archive.infolist():
                 if info.filename.casefold() == "mimetype":
                     return archive.read(info.filename).decode("ascii", "ignore").strip()
-    except (zipfile.BadZipFile, KeyError, OSError, RuntimeError):
+    except (
+        zipfile.BadZipFile,
+        KeyError,
+        OSError,
+        RuntimeError,
+        EOFError,
+        UnicodeDecodeError,
+        NotImplementedError,
+        zlib.error,
+    ):
         return ""
     return ""
 
@@ -759,7 +805,7 @@ def _extract_zip_by_members(
     return _epub_document(data)
 
 
-def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
+def _extract_document(data: bytes, name: str = "") -> ExtractedDocument:
     """Текст из байтов файла; формат — по содержимому, затем по имени.
 
     Порядок важен: ZIP-форматы (FB2.ZIP/DOCX/ODT/EPUB) различаются по
@@ -795,6 +841,32 @@ def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
         html_text, html_title = _html_text_and_title(text)
         return ExtractedDocument(text=html_text, format="html", title=html_title)
     return ExtractedDocument(text=text, format=fmt or "txt")
+
+
+def extract_document(data: bytes, name: str = "") -> ExtractedDocument:
+    """Публичный вход извлечения: контракт — только ``ExtractError``.
+
+    Точечные обработчики в парсерах дают предметные сообщения; здесь —
+    страховочная сетка от механических ошибок низшего уровня (битый
+    центральный каталог ZIP, неподдерживаемое сжатие, zlib, рекурсия
+    на патологически глубоком документе), чтобы интерфейс никогда не
+    падал необработанным исключением парсера.
+    """
+    try:
+        return _extract_document(data, name)
+    except ExtractError:
+        raise
+    except (
+        EOFError,
+        NotImplementedError,
+        RecursionError,
+        UnicodeDecodeError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ) as exc:
+        fmt = classify_text_name(name)
+        what = fmt or "файл"
+        raise ExtractError(f"{what}: повреждённые данные: {exc}") from exc
 
 
 def extract_document_from_path(path: str | Path) -> ExtractedDocument:

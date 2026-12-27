@@ -151,6 +151,9 @@ class AnnotationStore:
         отсутствующий шаг — тоже отказ с логом, а не угадывание формата.
         """
         version = data.get("version")
+        # Файл без поля version (доформатный/ручной) читаем как текущий формат.
+        if version is None:
+            version = STORE_VERSION
         if isinstance(version, bool) or not isinstance(version, int):
             logger.warning(
                 "Неподдерживаемая версия файла заметок %r в %s — не загружаю",
@@ -235,6 +238,8 @@ class AnnotationStore:
             logger.warning("Журнал отмен %s без списка entries — пустой стек", self.journal_path)
             return
         version = data.get("version")
+        if version is None:
+            version = UNDO_JOURNAL_VERSION  # без версии — как текущий формат
         if isinstance(version, bool) or not isinstance(version, int) or version > UNDO_JOURNAL_VERSION:
             logger.warning("Журнал отмен %s неподдерживаемой версии %r — пустой стек", self.journal_path, version)
             return

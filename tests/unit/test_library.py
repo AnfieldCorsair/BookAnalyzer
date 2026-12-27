@@ -148,6 +148,17 @@ def test_store_rejects_future_version_but_backs_up(tmp_path):
     assert (tmp_path / "library.json.bak").exists()
 
 
+def test_store_missing_version_read_as_current(tmp_path):
+    # Hardening (бета): файл библиотеки без version читается как текущий.
+    path = tmp_path / "library.json"
+    path.write_text(
+        '{"books": [{"book_id": "b1", "path": "/x.txt", "title": "Книга"}]}',
+        encoding="utf-8",
+    )
+    store = LibraryStore(path, tmp_path / "covers")
+    assert [b.book_id for b in store.list_books()] == ["b1"]
+
+
 # --- EPUB-обложки и подробное чтение -----------------------------------------
 
 
