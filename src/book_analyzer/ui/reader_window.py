@@ -58,6 +58,7 @@ from book_analyzer.core import (
     HIGHLIGHT_COLOR_LABELS,
     HIGHLIGHT_COLORS,
     MAX_QUOTE_LENGTH,
+    READING_IDLE_TIMEOUT_SECONDS,
     Annotation,
     BookSearchHit,
     Chapter,
@@ -72,6 +73,7 @@ from book_analyzer.core import (
     export_markdown,
     format_reading_time,
     parse_iso_datetime,
+    reading_pause_end,
     resolve_anchor,
     search_in_book,
     split_chapters,
@@ -156,14 +158,23 @@ def load_reader_shortcuts(config: ConfigManager) -> dict[str, set[str]]:
     return result
 
 
+def _now_dt() -> datetime:
+    """Текущий момент в локальной зоне (aware) — отметки активности читалки."""
+    return datetime.now().astimezone()
+
+
+def _iso_of(moment: datetime) -> str:
+    return moment.isoformat()
+
+
 def _now_iso() -> str:
     """Локальное время с сохранением смещения зоны в ISO (#25).
 
-    Раньше писалось UTC: сегмент у полуночи локального времени попадал
+    Раньше писалось UTC: сегмент у полуночи локальной времени попадал
     не в тот день журнала. Теперь отметка несёт зону читающего —
     агрегаты без явного tz атрибутируют день по ней же.
     """
-    return datetime.now().astimezone().isoformat()
+    return _iso_of(_now_dt())
 
 
 def _iso_seconds_between(start: str, end: str) -> float:
@@ -346,12 +357,18 @@ class ReaderWindow(QWidget):
             _running_offset += _chapter_len
         # Журнал чтения: сегмент открывается в load_chapter, сессия пишется
         # один раз при уходе со страницы (см. _finish_reading_session).
+        # Pause-aware (бета): простой дольше READING_IDLE_TIMEOUT_SECONDS или
+        # неактивное окно закрывают сегмент паузой — открытая книга, от которой
+        # отошли, в «активное время» не попадет (см. _on_reading_idle_tick).
         self._session_started_at = _now_iso()
         self._session_segments: list[ReadingSegment] = []
         self._segment_chapter: int | None = None
         self._segment_started_at = ""
         self._segment_word_from = 0
         self._session_recorded = False
+        self._last_activity_at = _now_dt()
+        self._reading_paused = False
+        self._window_was_active = False
         # Удобства чтения (волна E): автопрокрутка, клик-зоны, бесшовные главы.
         self._autoscroll_speed = self._config_int("autoscroll_speed", 120, 20, 600)
         self._autoscroll_last_tick: float | None = None
@@ -365,6 +382,11 @@ class ReaderWindow(QWidget):
         self._autoscroll_timer = QTimer(self)
         self._autoscroll_timer.setInterval(50)
         self._autoscroll_timer.timeout.connect(self._on_autoscroll_tick)
+        # Периодическая проверка простоя для pause-aware журнала чтения.
+        self._read_idle_timer = QTimer(self)
+        self._read_idle_timer.setInterval(2000)
+        self._read_idle_timer.timeout.connect(self._on_reading_idle_tick)
+        self._read_idle_timer.start()
         self._annotations = AnnotationStore(
             config.annotations_path, config.undo_journal_path
         )
@@ -715,14 +737,77 @@ class ReaderWindow(QWidget):
             )
         self._segment_chapter = None
 
+    def _note_reading_activity(self) -> None:
+        """Пользователь что-то сделал в читалке (бета: pause-aware журнал).
+
+        Обновляет отметку активности; если сегмент стоял на паузе —
+        открывает новый сегмент с текущей позиции (время паузы между
+        сегментами в активное время не попадает).
+        """
+        now_dt = _now_dt()
+        self._last_activity_at = now_dt
+        if (
+            getattr(self, "_reading_store", None) is None
+            or not self._filepath
+            or self._session_recorded
+            or not getattr(self, "_reading_paused", False)
+        ):
+            return
+        self._reading_paused = False
+        effective = (
+            self._current_index
+            if 0 <= self._current_index < len(self._chapters)
+            else 0
+        )
+        self._segment_chapter = effective
+        self._segment_started_at = _iso_of(now_dt)
+        self._segment_word_from = self._word_offset_at(
+            effective, self._current_fraction()
+        )
+
+    def _pause_reading_segment(self, now_dt: datetime) -> None:
+        """Закрыть сегмент паузой: конец — не позже last_activity + тайм-аут."""
+        if getattr(self, "_session_recorded", True) or (
+            getattr(self, "_segment_chapter", None) is None
+        ):
+            return
+        end_dt = reading_pause_end(self._last_activity_at, now_dt)
+        self._close_reading_segment(_iso_of(end_dt))
+        self._reading_paused = True
+
+    def _on_reading_idle_tick(self) -> None:
+        """Проверка простоя: тайм-аут без действий или неактивное окно — пауза."""
+        if (
+            self._reading_store is None
+            or self._session_recorded
+            or self._segment_chapter is None
+            or not self.isVisible()
+        ):
+            return
+        now_dt = _now_dt()
+        if self.isActiveWindow():
+            self._window_was_active = True
+        elif self._window_was_active:
+            # Окно ушло в фон: дальше не читают. (Флаг защищает тесты и
+            # старт без активации: пауза по неактивности — только если
+            # окно вообще было активным; тайм-аут ниже работает всегда.)
+            self._pause_reading_segment(now_dt)
+            return
+        idle_for = (now_dt - self._last_activity_at).total_seconds()
+        if idle_for >= READING_IDLE_TIMEOUT_SECONDS:
+            self._pause_reading_segment(now_dt)
+
     def _note_reading_chapter(self, index: int, fraction: float) -> None:
         """Смена главы в load_chapter открывает новый сегмент сессии чтения."""
         if self._reading_store is None or not self._filepath or self._session_recorded:
             return
         effective = index if 0 <= index < len(self._chapters) else 0
+        now_dt = _now_dt()
+        self._last_activity_at = now_dt  # смена главы — тоже активность
+        self._reading_paused = False
         if self._segment_chapter == effective:
             return
-        now = _now_iso()
+        now = _iso_of(now_dt)
         self._close_reading_segment(now)
         self._segment_chapter = effective
         self._segment_started_at = now
@@ -733,6 +818,9 @@ class ReaderWindow(QWidget):
         if self._session_recorded:
             return
         self._session_recorded = True
+        idle_timer = getattr(self, "_read_idle_timer", None)
+        if idle_timer is not None:
+            idle_timer.stop()
         if self._reading_store is None or not self._filepath:
             return
         now = _now_iso()
@@ -936,6 +1024,7 @@ class ReaderWindow(QWidget):
             self._autoscroll_last_tick = None
             self._autoscroll_remainder = 0.0
             return
+        self._note_reading_activity()  # текст едет — пользователь читает
         bar = self.text_area.verticalScrollBar()
         if bar.value() >= bar.maximum():
             if not self._page_forward():  # конец книги — автопрокрутку гасим
@@ -948,16 +1037,21 @@ class ReaderWindow(QWidget):
             bar.setValue(min(bar.maximum(), bar.value() + step))
 
     def changeEvent(self, event) -> None:
-        # Фокус вернулся на окно при включённой автопрокрутке — продолжить с
-        # чистого отсчёта дельты (пауза на потерю фокуса, #26).
-        if (
-            event.type() == QEvent.Type.ActivationChange
-            and getattr(self, "autoscroll_button", None) is not None
-            and self.autoscroll_button.isChecked()
-            and self.isActiveWindow()
-            and not self._autoscroll_timer.isActive()
-        ):
-            self._start_autoscroll()
+        if event.type() == QEvent.Type.ActivationChange:
+            if self.isActiveWindow():
+                self._window_was_active = True
+                self._note_reading_activity()  # вернули фокус — читаем снова
+            elif getattr(self, "_window_was_active", False):
+                self._pause_reading_segment(_now_dt())
+            # Фокус вернулся на окно при включённой автопрокрутке — продолжить
+            # с чистого отсчёта дельты (пауза на потерю фокуса, #26).
+            if (
+                getattr(self, "autoscroll_button", None) is not None
+                and self.autoscroll_button.isChecked()
+                and self.isActiveWindow()
+                and not self._autoscroll_timer.isActive()
+            ):
+                self._start_autoscroll()
         super().changeEvent(event)
 
     def _on_autoscroll_speed_changed(self, value: int) -> None:
@@ -977,6 +1071,12 @@ class ReaderWindow(QWidget):
     def eventFilter(self, obj: object, event: object) -> bool:
         if obj is getattr(self, "text_area", None):
             event_type = event.type()
+            if event_type in (
+                QEvent.Type.KeyPress,
+                QEvent.Type.Wheel,
+                QEvent.Type.MouseButtonPress,
+            ):
+                self._note_reading_activity()
             if event_type == QEvent.Type.KeyPress:
                 if obj is not self.text_area and self._input_has_focus():
                     return False  # печатаем в поле — клавиши принадлежат ему
@@ -1635,6 +1735,7 @@ class ReaderWindow(QWidget):
                 self._loading = False
                 self._sync_chapter_header(index)
         self._update_progress()
+        self._note_reading_activity()  # прокрутка = активность (pause-aware)
 
     # --- Непрерывный режим -------------------------------------------------------
 

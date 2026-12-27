@@ -5,12 +5,14 @@ from datetime import date, datetime, time, timedelta, timezone
 import pytest
 
 from book_analyzer.core import (
+    READING_IDLE_TIMEOUT_SECONDS,
     ReadingSegment,
     ReadingSession,
     book_reading_totals,
     current_reading_streak,
     daily_reading_stats,
     reading_overview,
+    reading_pause_end,
     reading_series,
 )
 from book_analyzer.reading_store import ReadingStore
@@ -275,3 +277,19 @@ def test_store_compacts_old_sessions_and_caps_total(tmp_path):
         assert {s.id for s in stored} == {"c0", "c1", "c2", "c3", "c4"}  # новейшие
     finally:
         store_module.MAX_SESSIONS = original_cap
+
+
+def test_reading_pause_end_caps_idle_tail():
+    last = datetime(2026, 5, 20, 10, 0, tzinfo=timezone.utc)
+    # Простой короче тайм-аута: закрываем «сейчас» (страница ещё читалась).
+    soon = last + timedelta(seconds=30)
+    assert reading_pause_end(last, soon) == soon
+    # Простой длиннее тайм-аута: конец — last + тайм-аут, хвост не засчитываем.
+    later = last + timedelta(minutes=30)
+    assert reading_pause_end(last, later) == last + timedelta(
+        seconds=READING_IDLE_TIMEOUT_SECONDS
+    )
+    # Кастомный тайм-аут.
+    assert reading_pause_end(last, later, timeout_seconds=60) == last + timedelta(
+        seconds=60
+    )

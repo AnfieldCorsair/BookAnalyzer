@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import pairwise
 
 __all__ = [
+    "READING_IDLE_TIMEOUT_SECONDS",
     "DayReadingStats",
     "ReadingBookStats",
     "ReadingOverview",
@@ -27,11 +28,28 @@ __all__ = [
     "daily_reading_stats",
     "parse_iso_datetime",
     "reading_overview",
+    "reading_pause_end",
     "reading_series",
 ]
 
 _FINISHED_FRACTION = 0.97  # сегмент в последней главе не раньше этой доли — «закончена»
 _FINISHED_MIN_FINALE_SECONDS = 30.0  # минимум активного времени в финале (#25)
+
+READING_IDLE_TIMEOUT_SECONDS = 120.0  # простой без действий дольше — пауза в журнале
+
+
+def reading_pause_end(
+    last_activity: datetime,
+    now: datetime,
+    timeout_seconds: float = READING_IDLE_TIMEOUT_SECONDS,
+) -> datetime:
+    """Момент закрытия сегмента при уходе в паузу (бета: pause-aware журнал).
+
+    Не позже ``last_activity + timeout``: «хвост» простоя сверх тайм-аута не
+    попадает в активное время, а чтение страницы без действий короче
+    тайм-аута (человек ещё читает) засчитывается целиком.
+    """
+    return min(now, last_activity + timedelta(seconds=timeout_seconds))
 
 
 def parse_iso_datetime(value: str) -> datetime | None:

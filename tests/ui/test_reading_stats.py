@@ -148,3 +148,93 @@ def test_reader_session_carries_book_title_author_and_zone(qtbot, main_window, t
     assert session.started_at[-6] in "+-" and session.started_at[-3] == ":"
     assert session.segments
     assert session.segments[0].started_at[-6] in "+-"
+
+
+def _open_reader_near_end(main_window, tmp_path, chapter=1):
+    """Книга открыта, читалка на главе chapter, прокручена до конца (слова есть)."""
+    book = tmp_path / "demo.txt"
+    book.write_text(BOOK_TEXT, encoding="utf-8")
+    assert main_window.load_book(book) is True
+    reader = main_window.open_reader()
+    assert reader is not None
+    main_window.show()
+    reader.show()
+    reader.load_chapter(chapter, 0.0)
+    bar = reader.text_area.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    return reader
+
+
+def test_reader_idle_pause_excludes_long_pause(main_window, tmp_path):
+    """Бета pause-aware: простой дольше тайм-аута не попадает в активное время."""
+    from book_analyzer.core import READING_IDLE_TIMEOUT_SECONDS, parse_iso_datetime
+
+    reader = _open_reader_near_end(main_window, tmp_path)
+    # Симулируем: читали 5 минут, потом отошли на 10 минут.
+    last_activity = reader._last_activity_at - timedelta(minutes=10)
+    reader._segment_started_at = (last_activity - timedelta(minutes=5)).isoformat()
+    reader._last_activity_at = last_activity
+
+    reader._on_reading_idle_tick()
+    assert reader._reading_paused
+    assert reader._segment_chapter is None
+    closed = reader._session_segments[-1]
+    assert closed.chapter_index == 1
+    expected_end = last_activity + timedelta(seconds=READING_IDLE_TIMEOUT_SECONDS)
+    end_dt = parse_iso_datetime(closed.ended_at)
+    assert abs((end_dt - expected_end).total_seconds()) < 1
+
+    # Активность возобновляет сегмент с текущей позиции.
+    reader._note_reading_activity()
+    assert not reader._reading_paused
+    assert reader._segment_chapter == 1
+    # «Почитали» ещё 30 секунд после паузы (сегмент не пустой при закрытии).
+    reader._segment_started_at = (reader._last_activity_at - timedelta(seconds=30)).isoformat()
+
+    reader.hide()
+    sessions = main_window._reading_store.list_sessions()
+    assert len(sessions) == 1
+    session = sessions[0]
+    ch1 = [s for s in session.segments if s.chapter_index == 1]
+    assert len(ch1) == 2  # до паузы и после
+    gap = (
+        parse_iso_datetime(ch1[1].started_at) - parse_iso_datetime(ch1[0].ended_at)
+    ).total_seconds()
+    assert gap > 60  # простой исключён из активного времени
+    span = (
+        parse_iso_datetime(ch1[-1].ended_at) - parse_iso_datetime(ch1[0].started_at)
+    ).total_seconds()
+    assert session.active_seconds < span - 60 + 2  # с допуском на округления
+
+
+def test_reader_inactive_window_pauses(main_window, tmp_path):
+    """Окно ушло в фон после активности — сегмент закрыт паузой при тике."""
+    from book_analyzer.core import READING_IDLE_TIMEOUT_SECONDS, parse_iso_datetime
+
+    reader = _open_reader_near_end(main_window, tmp_path)
+    reader._window_was_active = True
+    reader.isActiveWindow = lambda: False  # окно в фоне (instance-shadow)
+    reader._on_reading_idle_tick()
+    assert reader._reading_paused
+    assert reader._segment_chapter is None
+    closed = reader._session_segments[-1]
+    end_dt = parse_iso_datetime(closed.ended_at)
+    cap = reader._last_activity_at + timedelta(seconds=READING_IDLE_TIMEOUT_SECONDS)
+    assert end_dt <= cap + timedelta(seconds=1)
+
+
+def test_autoscroll_tick_counts_as_activity(main_window, tmp_path):
+    """Автопрокрутка = чтение: тик снимает паузу и обновляет активность."""
+    reader = _open_reader_near_end(main_window, tmp_path)
+    reader._last_activity_at = reader._last_activity_at - timedelta(minutes=10)
+    reader._on_reading_idle_tick()
+    assert reader._reading_paused
+
+    reader.isActiveWindow = lambda: True
+    reader.autoscroll_button.setChecked(True)
+    try:
+        reader._on_autoscroll_tick()
+        assert not reader._reading_paused
+        assert reader._segment_chapter == 1
+    finally:
+        reader.autoscroll_button.setChecked(False)
