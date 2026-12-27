@@ -6,7 +6,7 @@ from pathlib import Path
 import book_analyzer
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED = "1.0.0b2"  # PEP 440: вторая бета для 1.0 (= 1.0.0-beta.2)
+EXPECTED = "1.0.0"  # финальный релиз линейки 1.0
 
 
 def _pyproject_version() -> str:
