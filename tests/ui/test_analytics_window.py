@@ -68,7 +68,7 @@ def test_heroes_tab_dynamic_columns(qtbot, loaded_window):
     assert window.heroes_table.rowCount() == len(
         [c for c in window._chapters]
     )
-    # Глава 2: Химик×1, «сигнал» подстрочно ×3 (как в core-тестах).
+    # Глава 2: Химик×1, сигнал×3 (морфология по умолчанию: «Сигнала» + 2 голых).
     rows = {
         window.heroes_table.item(r, 0).text(): (
             window.heroes_table.item(r, 1).text(),
@@ -77,6 +77,33 @@ def test_heroes_tab_dynamic_columns(qtbot, loaded_window):
         for r in range(window.heroes_table.rowCount())
     }
     assert rows["Глава 2"] == ("1", "3")
+
+
+def test_heroes_exact_and_morphology_modes(qtbot, loaded_window):
+    window = open_analytics(qtbot, loaded_window)
+    window.tabs.setCurrentIndex(4)
+    # По умолчанию — точное слово с морфологией.
+    assert window.heroes_exact_box.isChecked()
+    assert window.heroes_morpho_box.isChecked()
+
+    window.heroes_edit.setText("Сигнал")
+    window.heroes_run_button.click()
+
+    def signal_count() -> str:
+        for row in range(window.heroes_table.rowCount()):
+            if window.heroes_table.item(row, 0).text() == "Глава 2":
+                return window.heroes_table.item(row, 1).text()
+        raise AssertionError("нет строки Главы 2")
+
+    # «Сигнала не было, сигнал дважды сигнал»: морфология — 3, точное — 2.
+    assert signal_count() == "3"
+    window.heroes_morpho_box.setChecked(False)  # обработчик сам пересчитает
+    assert signal_count() == "2"
+    window.heroes_exact_box.setChecked(False)
+    assert not window.heroes_morpho_box.isEnabled()
+    assert signal_count() == "3"  # подстрока: снова 3, но уже вместе с «Сигнала»
+    assert window._config.get("analytics_heroes_exact") is False
+    assert window._config.get("analytics_heroes_morphology") is False
 
 
 def test_proofread_tab_flags_double_space(qtbot, loaded_window):

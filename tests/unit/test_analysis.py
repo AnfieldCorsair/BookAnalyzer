@@ -11,6 +11,7 @@ from book_analyzer.core import (
     longest_sentences,
     parse_names,
     proofread,
+    russian_stem,
     sentence_preview,
     top_words,
     water_level,
@@ -168,6 +169,69 @@ def test_count_mentions_substring_semantics():
 def test_count_mentions_no_names():
     table = count_mentions([Chapter("Глава 1", "текст")], [])
     assert table.rows[0].counts == ()
+
+
+@pytest.mark.parametrize(
+    "forms",
+    [
+        ["сигнал", "сигнала", "сигналом", "сигналы", "сигнале", "сигналу"],
+        ["химик", "химика", "химиком", "химики", "химике"],
+        ["машина", "машины", "машиной", "машине", "машинами", "машин"],
+        ["красивый", "красивая", "красивые", "красивого", "красивой"],
+        ["ночь", "ночи", "ночью", "ночей"],
+        ["дом", "дома", "дому", "домом", "домов"],
+        ["нос", "носа", "носу", "носом"],
+        ["финал", "финала", "финалом", "финалы"],
+        ["вокзал", "вокзала", "вокзале"],
+        ["ещё", "еще"],
+    ],
+)
+def test_russian_stem_unifies_word_forms(forms):
+    stems = {russian_stem(form) for form in forms}
+    assert len(stems) == 1, {form: russian_stem(form) for form in forms}
+
+
+def test_russian_stem_keeps_diminutive_separate():
+    # «Сигналка» — другое слово, приклеиваться к «сигнал» не должна.
+    assert russian_stem("сигналка") != russian_stem("сигнал")
+
+
+def test_russian_stem_non_cyrillic_untouched_except_case():
+    assert russian_stem("John") == "john"
+    assert russian_stem("JOHN") == "john"
+
+
+def test_count_mentions_exact_mode_word_boundaries():
+    chapters = [
+        Chapter("Глава 1", "Сигнал и сигналка. СИГНАЛ снова сигнал."),
+        Chapter("Глава 2", "Сигнала не было."),
+    ]
+    table = count_mentions(chapters, ["Сигнал"], mode="exact")
+    # Целое слово «сигнал» (регистр не важен), «сигналка» и «сигнала» — мимо.
+    assert table.rows[0].counts == (3,)
+    assert table.rows[1].counts == (0,)
+
+
+def test_count_mentions_morphology_mode_unifies_forms():
+    chapters = [
+        Chapter("Глава 1", "Сигнал и сигналка. Сигнала не было, сигналом нашли."),
+        Chapter("Глава 2", "Сигналы пропали."),
+    ]
+    table = count_mentions(chapters, ["Сигнал"], mode="morphology")
+    assert table.rows[0].counts == (3,)
+    assert table.rows[1].counts == (1,)
+
+
+def test_count_mentions_multiword_name_in_exact_modes():
+    chapters = [Chapter("Глава 1", "Анна Каренина ушла. Анна пришла.")]
+    for mode in ("exact", "morphology"):
+        table = count_mentions(chapters, ["Анна Каренина", "Анна"], mode=mode)
+        assert table.rows[0].counts == (1, 2), mode
+
+
+def test_count_mentions_unknown_mode_rejected():
+    with pytest.raises(ValueError):
+        count_mentions([Chapter("Глава 1", "текст")], ["Сигнал"], mode="stem-ish")
 
 
 # --- Вкладка «Корректор» ------------------------------------------------------
