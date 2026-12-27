@@ -252,3 +252,19 @@ def test_close_warns_when_config_not_saved(main_window, monkeypatch):
         assert accepted.isAccepted()  # осознанный выход без сохранения
     finally:
         main_window._config.last_save_error = None
+
+
+def test_folder_import_worker_failure_emits_failed(qtbot, monkeypatch):
+    # rc1-fix-4 (P1-7): исключение импорта в воркере — сигнал failed,
+    # run() не пробрасывает исключение (поток и диалог не зависают).
+    from book_analyzer.ui.main_window import _FolderImportWorker
+
+    class _ExplodingOwner:
+        def import_books_from_folder(self, *args, **kwargs):
+            raise OSError("папка пропала")
+
+    worker = _FolderImportWorker(_ExplodingOwner(), "/nowhere", None, False)
+    messages = []
+    worker.failed.connect(messages.append)
+    worker.run()  # синхронно: исключения наружу быть не должно
+    assert messages and "папка пропала" in messages[0]

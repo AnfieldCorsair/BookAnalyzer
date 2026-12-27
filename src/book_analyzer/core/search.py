@@ -36,6 +36,7 @@ __all__ = [
     "BookSearchPage",
     "FolderFileResult",
     "FolderSearchResult",
+    "FolderSearchStarted",
     "SearchHit",
     "TextMatch",
     "chapter_spans",
@@ -120,6 +121,18 @@ class FolderSearchResult:
     @property
     def files_with_matches(self) -> int:
         return len(self.file_counts)
+
+
+@dataclass(frozen=True)
+class FolderSearchStarted:
+    """Первое событие потока: сколько файлов предстоит обойти.
+
+    UI раньше сам обходил папку ради знаменателя прогресса, а воркер
+    обходил её второй раз внутри потока (perf #13). Теперь список файлов
+    собирает ядро один раз и первым событием сообщает его размер.
+    """
+
+    total_files: int
 
 
 @dataclass(frozen=True)
@@ -511,8 +524,9 @@ def search_folder_stream(
 ):
     """Потоковый поиск по папке: событие на файл + итоговый результат в конце.
 
-    Генерирует ``FolderFileResult`` по каждому файлу (частичные результаты
-    UI показывает по мере готовности) и завершается ``FolderSearchResult``.
+    Генерирует ``FolderSearchStarted`` (размер списка файлов), затем
+    ``FolderFileResult`` по каждому файлу (частичные результаты UI показывает
+    по мере готовности) и завершается ``FolderSearchResult``.
     Файлы крупнее ``max_file_size``: текстовые форматы (txt/md/html)
     ищутся потоково по кускам, остальные — записью в ``errors``.
     ``cancel_check`` (если задан) опрашивается между файлами и кусками:
@@ -527,7 +541,9 @@ def search_folder_stream(
     files_searched = 0
     total_matches = 0
     cancelled = False
-    for path in iter_searchable_files(folder, recursive=recursive):
+    files = iter_searchable_files(folder, recursive=recursive)
+    yield FolderSearchStarted(total_files=len(files))
+    for path in files:
         if cancel_check is not None and cancel_check():
             cancelled = True
             break
