@@ -19,6 +19,7 @@ import base64
 import posixpath
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass
 from io import BytesIO
 from xml.etree import ElementTree
@@ -102,7 +103,7 @@ def _zip_fb2_member(data: bytes) -> bytes | None:
     """XML байты FB2 из ZIP либо None, если .fb2-внутри нет (или архив бит)."""
     try:
         archive = zipfile.ZipFile(BytesIO(data))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, UnicodeDecodeError):
         return None
     infos = archive.infolist()
     if sum(info.file_size for info in infos) > MAX_FB2_UNPACKED_SIZE:
@@ -117,7 +118,15 @@ def _zip_fb2_member(data: bytes) -> bytes | None:
     member = _pick_zip_member(archive, members)
     try:
         return archive.read(member.filename)
-    except (KeyError, OSError, RuntimeError) as exc:
+    except (
+        KeyError,
+        OSError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
+        NotImplementedError,
+        zlib.error,
+    ) as exc:
         raise Fb2Error(f"не читается FB2 в архиве: {exc}") from exc
 
 
@@ -156,7 +165,15 @@ def _pick_zip_member(
     for info in members:
         try:
             raw = archive.read(info.filename)
-        except (KeyError, OSError, RuntimeError):
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            EOFError,
+            zipfile.BadZipFile,
+            NotImplementedError,
+            zlib.error,
+        ):
             continue
         title_key = _title_key(_member_book_title(raw))
         stem_key = _title_key(posixpath.splitext(posixpath.basename(info.filename))[0])
@@ -357,10 +374,13 @@ def parse_fb2(data: bytes) -> Fb2Book:
         author = _author_name(title_info)
 
     chapters: list[Chapter] = []
-    for body in _main_bodies(root):
-        for section in body:
-            if _local(section.tag) == "section":
-                _append_section_chapters(section, chapters)
+    try:
+        for body in _main_bodies(root):
+            for section in body:
+                if _local(section.tag) == "section":
+                    _append_section_chapters(section, chapters)
+    except RecursionError as exc:
+        raise Fb2Error("FB2: слишком глубокая вложенность секций") from exc
     if not chapters:
         raise Fb2Error("FB2 без текстовых разделов (body/section)")
     return Fb2Book(

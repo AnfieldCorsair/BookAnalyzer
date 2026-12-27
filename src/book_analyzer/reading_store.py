@@ -59,6 +59,9 @@ class ReadingStore:
             self._needs_backup = True
             return
         version = data.get("version")
+        # Файл без поля version (доформатный/ручной) читаем как текущий формат.
+        if version is None:
+            version = STORE_VERSION
         if isinstance(version, bool) or not isinstance(version, int) or version > STORE_VERSION:
             logger.warning(
                 "Неподдерживаемая версия журнала чтения %r в %s — не загружаю",

@@ -190,10 +190,12 @@ def test_store_future_version_not_loaded_and_file_kept(tmp_path):
     assert [a.quote for a in reloaded.all()] == ["новая"]
 
 
-def test_store_missing_version_not_loaded(tmp_path):
+def test_store_missing_version_read_as_current(tmp_path):
+    # Hardening (бета): файл без поля version (доформатный/ручной) читаем
+    # как текущий формат, а не отбрасываем все данные.
     path = tmp_path / "annotations.json"
     path.write_text('{"annotations": [{"quote": "x", "chapter_index": 0}]}', encoding="utf-8")
-    assert AnnotationStore(path).all() == []
+    assert [a.quote for a in AnnotationStore(path).all()] == ["x"]
 
 
 def test_store_corrupt_file_backed_up_before_overwrite(tmp_path):

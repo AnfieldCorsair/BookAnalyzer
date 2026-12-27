@@ -165,3 +165,39 @@ def test_chapter_options_mode_validation(tmp_path):
     options = config.chapter_options()
     assert options["mode"] == "auto"
     assert options["pattern"] is None
+
+
+def test_corrupt_theme_type_falls_back_to_dark(tmp_path):
+    # Hardening (бета): нестроковая/нехешируемая тема не должна ронять get_colors.
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"current_theme": ["Dark"]}), encoding="utf-8")
+    manager = ConfigManager(path)
+    assert manager.get_colors()  # не упал
+    path.write_text(json.dumps({"current_theme": 42}), encoding="utf-8")
+    assert ConfigManager(path).get_colors()
+
+
+def test_corrupt_bookmark_entry_ignored(tmp_path):
+    # Hardening (бета): битый тип записи закладки — как «закладки нет»,
+    # вызывающие делают bookmark.get(...) и не должны падать.
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"bookmarks": {"/x.txt": "oops", "/y.txt": 42}}), encoding="utf-8"
+    )
+    manager = ConfigManager(path)
+    assert manager.get_bookmark("/x.txt") is None
+    assert manager.get_bookmark("/y.txt") is None
+
+
+def test_old_minimal_config_upgrades_with_defaults(tmp_path):
+    # Апгрейд: конфиг старой версии (только legacy-ключи) — значения
+    # пользователя целы, недостающие ключи заполнены дефолтами.
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"keyword": "chapter, part", "font_size": 20}), encoding="utf-8"
+    )
+    manager = ConfigManager(path)
+    assert manager.get_keywords() == ["chapter", "part"]  # legacy-строка мигрировала
+    assert manager.get("font_size") == 20  # пользовательское значение сохранено
+    assert manager.get("current_theme") == "Dark"  # новый ключ получил дефолт
+    assert manager.get("reading_mode") == "chapters"

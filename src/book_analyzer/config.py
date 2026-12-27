@@ -168,6 +168,11 @@ class ConfigManager:
                     loaded = json.load(fh)
                 if isinstance(loaded, dict):
                     self.config.update(loaded)
+                    if "keywords" not in loaded and "keyword" in loaded:
+                        # Апгрейд старого конфига: файла со списком ещё нет,
+                        # дефолтный ["глава"] не должен затенять legacy-строку
+                        # keyword — get_keywords() разберёт её на лету.
+                        self.config.pop("keywords", None)
             except Exception:  # noqa: BLE001, S110 -- как в legacy: битый конфиг не должен ронять приложение
                 pass
         else:
@@ -182,9 +187,12 @@ class ConfigManager:
             pass
 
     def get_colors(self) -> dict[str, str]:
-        return DEFAULT_THEMES.get(
-            self.config.get("current_theme"), DEFAULT_THEMES["Dark"]
-        )
+        # Битый/legacy-тип темы (список, число): .get с нехешируемым ключом
+        # ронял TypeError — любой не-строковый/неизвестный вариант значит Dark.
+        theme = self.config.get("current_theme")
+        if not isinstance(theme, str) or theme not in DEFAULT_THEMES:
+            theme = "Dark"
+        return DEFAULT_THEMES[theme]
 
     def get(self, key: str) -> Any:
         return self.config.get(key)
@@ -293,4 +301,7 @@ class ConfigManager:
         bookmarks = self.config.get("bookmarks", {})
         if not isinstance(bookmarks, dict):
             return None
-        return bookmarks.get(filepath)
+        entry = bookmarks.get(filepath)
+        # Битый legacy-тип записи (строка/число): вызывающие зовут .get —
+        # отдаём только словарь, иначе — как «закладки нет».
+        return entry if isinstance(entry, dict) else None

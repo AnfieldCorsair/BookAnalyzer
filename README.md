@@ -189,6 +189,9 @@ pyproject.toml     Метаданные проекта, зависимости (
 README.md          Документация проекта
 CHANGELOG.md       История изменений
 LICENSE            Лицензия MITNC-1.1 (LicenseRef-MITNC-1.1)
+licenses/          Тексты лицензий сторонних компонентов (Qt/PySide6 — LGPLv3/GPL,
+                   шрифты — OFL) + пояснение; workflow кладёт их каталогом
+                   licenses/ в ZIP сборки exe
 .gitattributes     Нормализация окончаний строк
 .gitignore         Исключения Git
 ```
@@ -252,6 +255,15 @@ LICENSE            Лицензия MITNC-1.1 (LicenseRef-MITNC-1.1)
 (коммит `8dea197`, заменена только строка copyright на `AnfieldCorsair`);
 предшествующая версия 1.0 заморожена апстримом в
 [`versions/MITNC-1.0/LICENSE`](https://github.com/the-shop/mitnc/blob/v1.1/versions/MITNC-1.0/LICENSE).
+Сторонние компоненты `.exe`-сборки: PySide6 (Qt) распространяется по условиям
+**LGPL-3.0** (пакет публикуется как `LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only`),
+встроенные шрифты Literata и PT Serif — по **SIL OFL 1.1**, сборщик PyInstaller —
+GPLv2 с исключением для загрузчика. Тексты этих лицензий (вендоренные копии
+LGPLv3/GPLv3/GPLv2 — каталог [`licenses/`](licenses/)) workflow релизной сборки
+укладывает каталогом `licenses/` в ZIP рядом с исполняемым файлом, вместе с
+пояснением [`licenses/README-licenses.txt`](licenses/README-licenses.txt) и, если
+доступны, метаданными/SBOM установленного PySide6.
+
 Исходные файлы проекта помечены двухстрочным заголовком
 `SPDX-License-Identifier: LicenseRef-MITNC-1.1` / `Rights-Reserved: TDM reserved …`
 (рекомендация апстрима для MITNC-1.1). Апгрейд 1.0 → 1.1 выполнен правообладателем

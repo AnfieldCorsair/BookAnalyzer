@@ -115,6 +115,9 @@ class LibraryStore:
         ``None``, оригинал при этом уйдёт в ``.bak`` перед перезаписью.
         """
         version = data.get("version")
+        # Файл без поля version (доформатный/ручной) читаем как текущий формат.
+        if version is None:
+            version = STORE_VERSION
         if isinstance(version, bool) or not isinstance(version, int):
             logger.warning(
                 "Неподдерживаемая версия файла библиотеки %r в %s — не загружаю",
