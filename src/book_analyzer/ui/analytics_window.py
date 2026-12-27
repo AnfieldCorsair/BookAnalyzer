@@ -46,13 +46,17 @@ from book_analyzer.core import (
     parse_names,
     proofread,
     split_chapters,
-    top_words,
+    water_and_top_words,
     water_level,
-    water_percentage,
 )
 from book_analyzer.ui.theme import resolve_theme
 
 TAB_NAMES = ["Общее", "Слова", "Предложения", "Повторы", "Герои", "Корректор"]
+
+# Потолок строк таблиц «Повторы»/«Корректор»: ядро возвращает первые N
+# записей и точный итог по книге (P0-5) — раньше на большой книге в таблицу
+# вставлялись сотни тысяч строк, и окно надолго зависало.
+ANALYTICS_ROW_LIMIT = 1000
 
 
 class BalanceBar(QWidget):
@@ -116,6 +120,18 @@ def _add_row(table: QTableWidget, values: list[str]) -> None:
         table.setItem(row, column, QTableWidgetItem(value))
 
 
+def _format_total(value: int) -> str:
+    """Число с пробелами между тысячами: 417200 -> «417 200»."""
+    return f"{value:,}".replace(",", "\u00a0")
+
+
+def _truncation_note(shown: int, total: int) -> str:
+    """«Показаны первые N из M» для усечённых таблиц; пусто, если поместилось всё."""
+    if total <= shown:
+        return ""
+    return f"Показаны первые {_format_total(shown)} из {_format_total(total)}"
+
+
 class _AnalyticsBundle(NamedTuple):
     """Результат фонового расчёта всех вкладок одним проходом."""
 
@@ -124,7 +140,9 @@ class _AnalyticsBundle(NamedTuple):
     words: tuple[WordCount, ...]
     sentences: tuple[SentenceInfo, ...]
     repetitions: tuple[Repetition, ...]
+    repetitions_total: int
     issues: tuple[ProofreadIssue, ...]
+    issues_total: int
 
 
 class _AnalyticsWorker(QThread):
@@ -162,29 +180,31 @@ class _AnalyticsWorker(QThread):
                 balance = dialogue_balance(text)
                 if self.isInterruptionRequested():
                     return
-                water_percent = water_percentage(text)
-                if self.isInterruptionRequested():
-                    return
-                words = tuple(top_words(text))
+                # Водность и топ слов — одним проходом токенизации.
+                water_percent, word_rows = water_and_top_words(text)
                 if self.isInterruptionRequested():
                     return
                 sentences = tuple(longest_sentences(chapters))
                 if self.isInterruptionRequested():
                     return
-                repetitions = tuple(find_repetitions(chapters))
+                repetition_scan = find_repetitions(
+                    chapters, limit=ANALYTICS_ROW_LIMIT
+                )
                 if self.isInterruptionRequested():
                     return
-                issues = tuple(proofread(text))
+                issue_scan = proofread(text, limit=ANALYTICS_ROW_LIMIT)
                 if self.isInterruptionRequested():
                     return
                 self.bundle_done.emit(
                     _AnalyticsBundle(
                         balance=balance,
                         water_percent=water_percent,
-                        words=words,
+                        words=tuple(word_rows),
                         sentences=sentences,
-                        repetitions=repetitions,
-                        issues=issues,
+                        repetitions=repetition_scan.repetitions,
+                        repetitions_total=repetition_scan.total,
+                        issues=issue_scan.issues,
+                        issues_total=issue_scan.total,
                     )
                 )
             elif self._job[0] == "heroes":
@@ -342,6 +362,9 @@ class AnalyticsWindow(QWidget):
         repetitions_tab = QWidget()
         repetitions_tab.setObjectName("repetitionsTab")
         repetitions_layout = QVBoxLayout(repetitions_tab)
+        self.repetitions_note = QLabel("")
+        self.repetitions_note.setObjectName("repetitionsNote")
+        repetitions_layout.addWidget(self.repetitions_note)
         self.repetitions_table = _read_only_table(
             "repetitionsTable", ["Глава", "Слово", "Контекст"]
         )
@@ -397,6 +420,9 @@ class AnalyticsWindow(QWidget):
         proofread_tab = QWidget()
         proofread_tab.setObjectName("proofreadTab")
         proofread_layout = QVBoxLayout(proofread_tab)
+        self.proofread_note = QLabel("")
+        self.proofread_note.setObjectName("proofreadNote")
+        proofread_layout.addWidget(self.proofread_note)
         self.proofread_table = _read_only_table(
             "proofreadTable", ["Ошибка", "Строка", "Контекст"]
         )
@@ -516,6 +542,9 @@ class AnalyticsWindow(QWidget):
         for rep in bundle.repetitions:
             _add_row(self.repetitions_table, [rep.chapter_title, rep.word, rep.context])
         self.repetitions_table.resizeColumnsToContents()
+        self.repetitions_note.setText(
+            _truncation_note(len(bundle.repetitions), bundle.repetitions_total)
+        )
 
     def _apply_proofread(self, bundle: _AnalyticsBundle) -> None:
         for issue in bundle.issues:
@@ -524,6 +553,9 @@ class AnalyticsWindow(QWidget):
                 [issue.kind, str(issue.line_number), issue.context],
             )
         self.proofread_table.resizeColumnsToContents()
+        self.proofread_note.setText(
+            _truncation_note(len(bundle.issues), bundle.issues_total)
+        )
 
     # --- Действия ------------------------------------------------------------
 

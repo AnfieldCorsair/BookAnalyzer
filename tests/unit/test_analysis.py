@@ -14,6 +14,7 @@ from book_analyzer.core import (
     russian_stem,
     sentence_preview,
     top_words,
+    water_and_top_words,
     water_level,
     water_percentage,
 )
@@ -122,7 +123,8 @@ def test_sentence_preview_truncates_at_60():
 def test_find_repetitions_context_and_highlight():
     chapters = [Chapter("Глава 1", "мама мыла раму мама сушила раму мыла")]
     result = find_repetitions(chapters)
-    assert [(r.word, r.context) for r in result] == [
+    assert result.total == 3 and not result.truncated
+    assert [(r.word, r.context) for r in result.repetitions] == [
         ("мама", "[МАМА] мыла раму [МАМА] сушила раму мыла"),
         ("мыла", "мама [МЫЛА] раму мама сушила раму [МЫЛА]"),
         ("раму", "мама мыла [РАМУ] мама сушила [РАМУ] мыла"),
@@ -131,18 +133,19 @@ def test_find_repetitions_context_and_highlight():
 
 def test_find_repetitions_skips_stop_and_short_words():
     chapters = [Chapter("Глава 1", "и и и кот кот")]
-    assert find_repetitions(chapters) == []
+    scan = find_repetitions(chapters)
+    assert scan.repetitions == () and scan.total == 0
 
 
 def test_find_repetitions_window_boundary():
     # Повтор на расстоянии 39 — найден, на 40 — уже за окном (1..39).
     filler = [f"f{i}" for i in range(38)]  # все короче 4 символов — пропуск
     near = [Chapter("Глава 1", " ".join(["длинное", *filler, "длинное"]))]
-    assert len(find_repetitions(near)) == 1
+    assert find_repetitions(near).total == 1
 
     far_filler = [f"f{i}" for i in range(39)]
     far = [Chapter("Глава 1", " ".join(["длинное", *far_filler, "длинное"]))]
-    assert find_repetitions(far) == []
+    assert find_repetitions(far).total == 0
 
 
 # --- Вкладка «Герои» ----------------------------------------------------------
@@ -238,8 +241,9 @@ def test_count_mentions_unknown_mode_rejected():
 
 
 def test_proofread_three_rules_one_issue_each():
-    issues = proofread("Привет  мир ,как дела.")
-    assert [(i.kind, i.context, i.line_number) for i in issues] == [
+    scan = proofread("Привет  мир ,как дела.")
+    assert scan.total == 3 and not scan.truncated
+    assert [(i.kind, i.context, i.line_number) for i in scan.issues] == [
         ("Двойной пробел", "Привет[__]мир ,как дела.", 1),
         ("Пробел перед знаком", "Привет  мир[_],как дела.", 1),
         ("Слитно знаки", "Привет  мир ,|как дела.", 1),
@@ -247,16 +251,16 @@ def test_proofread_three_rules_one_issue_each():
 
 
 def test_proofread_clean_and_blank_lines():
-    assert proofread("Всё оформлено правильно.\n\n\nВторой абзац.") == []
-    issues = proofread("\n\nОшибка  здесь.")
-    assert [(i.kind, i.line_number) for i in issues] == [("Двойной пробел", 3)]
+    assert proofread("Всё оформлено правильно.\n\n\nВторой абзац.").total == 0
+    scan = proofread("\n\nОшибка  здесь.")
+    assert [(i.kind, i.line_number) for i in scan.issues] == [("Двойной пробел", 3)]
 
 
 def test_find_repetitions_highlight_is_token_based():
     # Регрессия cleanup: legacy-подсветка str.replace задевала подстроки
     # («мама» внутри «мамаша») и пропускала второе вхождение другого регистра.
     chapters = [Chapter("Глава 1", "Мама мыла мамаша мама")]
-    result = find_repetitions(chapters)
+    result = find_repetitions(chapters).repetitions
     assert result[0].word == "Мама"
     assert result[0].context == "[МАМА] мыла мамаша [МАМА]"
 
@@ -302,18 +306,94 @@ def test_find_repetitions_matches_naive_reference():
             )
             for n in range(1, 4)
         ]
-        got = [(r.chapter_title, r.word, r.context) for r in find_repetitions(chapters)]
+        got = [
+            (r.chapter_title, r.word, r.context)
+            for r in find_repetitions(chapters).repetitions
+        ]
         assert got == naive(chapters)
 
 
 def test_proofread_numbers_are_not_flagged():
-    assert proofread("Значение 1.2 готово к работе.") == []
+    assert proofread("Значение 1.2 готово к работе.").total == 0
 
 
 def test_proofread_marks_only_first_occurrence():
     # Регрессия cleanup: legacy заменял в контексте все одинаковые подстроки,
     # хотя правило нашло только первое вхождение.
-    issues = proofread("слово ,слово ,ещё")
+    issues = proofread("слово ,слово ,ещё").issues
     by_kind = {i.kind: i.context for i in issues}
     assert by_kind["Пробел перед знаком"] == "слово[_],слово ,ещё"
     assert by_kind["Слитно знаки"] == "слово ,|слово ,ещё"
+
+
+# --- Потолки сканов и один проход токенизации (rc1-fix-2, P0-5/perf #1-2) ----
+
+
+def test_water_and_top_words_matches_standalone_functions():
+    texts = [
+        "",
+        "и в на кот пёс",
+        "Кот кот КОТ и в наfield длиной10 123 a сигнал сигнал",
+        "раз " * 500 + "и " * 300 + "два " * 499,
+    ]
+    for text in texts:
+        percent, top = water_and_top_words(text)
+        assert percent == pytest.approx(water_percentage(text))
+        assert top == top_words(text)
+        percent0, top0 = water_and_top_words(text, limit=0)
+        assert percent0 == pytest.approx(water_percentage(text))
+        assert top0 == []
+
+
+def test_longest_sentences_heap_matches_stable_sort_on_ties():
+    # Много предложений равной длины: порядок при равных word_count —
+    # порядок появления в книге (прежняя стабильная сортировка).
+    from book_analyzer.core.analysis import _LETTER_RE, _SENTENCE_SPLIT_RE
+    from book_analyzer.core.models import SentenceInfo
+
+    def naive(chapters, limit):
+        found = []
+        for chapter in chapters:
+            for raw in _SENTENCE_SPLIT_RE.split(chapter.content):
+                s = raw.strip()
+                if len(s) > 15 and _LETTER_RE.search(s) and not s.endswith(":"):
+                    found.append(SentenceInfo(len(s.split()), chapter.title, s))
+        found.sort(key=lambda item: item.word_count, reverse=True)
+        return found[:limit]
+
+    chapters = [
+        Chapter(
+            "Глава",
+            " ".join(
+                f"слово{i} " + " ".join(["длинное"] * (i % 5 + 2)) + "."
+                for i in range(120)
+            ),
+        )
+    ]
+    for limit in (1, 7, 50, 500):
+        assert longest_sentences(chapters, limit) == naive(chapters, limit)
+    assert longest_sentences(chapters, limit=0) == []
+
+
+def test_find_repetitions_limit_returns_prefix_and_exact_total():
+    text = " ".join(["мама", "мыла"] * 60)  # у каждого слова — повторы вплотную
+    chapters = [Chapter("Глава 1", text)]
+    full = find_repetitions(chapters)
+    assert full.total == len(full.repetitions) > 5
+    limited = find_repetitions(chapters, limit=3)
+    assert limited.total == full.total
+    assert limited.repetitions == full.repetitions[:3]
+    assert limited.truncated
+    zero = find_repetitions(chapters, limit=0)
+    assert zero.repetitions == () and zero.total == full.total and zero.truncated
+
+
+def test_proofread_limit_returns_prefix_and_exact_total():
+    text = "\n".join("строка  с двойным пробелом" for _ in range(25))
+    full = proofread(text)
+    assert full.total == 25
+    limited = proofread(text, limit=10)
+    assert limited.total == 25
+    assert limited.issues == full.issues[:10]
+    assert limited.truncated
+    assert [issue.line_number for issue in limited.issues] == list(range(1, 11))

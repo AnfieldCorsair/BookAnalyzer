@@ -151,3 +151,26 @@ def test_shutdown_background_work_stops_workers(qtbot, config):
     window.shutdown_background_work()
     assert not window._bundle_worker.isRunning()
     assert not window._heroes_worker.isRunning()
+
+
+def test_tables_capped_with_total_note(qtbot, config):
+    # rc1-fix-2 (P0-5): сотни тысяч замечаний не вставляются в таблицу —
+    # показываются первые ANALYTICS_ROW_LIMIT, итог — честный в подписи.
+    from book_analyzer.ui.analytics_window import (
+        ANALYTICS_ROW_LIMIT,
+        AnalyticsWindow,
+    )
+
+    lines = ANALYTICS_ROW_LIMIT + 100
+    text = "\n".join(f"строка{i}  слово{i} ещё{i}" for i in range(lines))
+    window = AnalyticsWindow(None, text, config)
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: window._bundle_state == "ready", timeout=20000)
+
+    window.tabs.setCurrentIndex(5)
+    assert window.proofread_table.rowCount() == ANALYTICS_ROW_LIMIT
+    note = window.proofread_note.text()
+    assert f"из {lines:,}".replace(",", " ") in note
+    # Повторов в этом тексте нет — подпись пуста, таблица пуста.
+    assert window.repetitions_table.rowCount() == 0
+    assert window.repetitions_note.text() == ""

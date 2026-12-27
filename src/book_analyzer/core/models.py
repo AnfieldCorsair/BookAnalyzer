@@ -102,6 +102,36 @@ class ProofreadIssue:
     line_number: int
 
 
+@dataclass(frozen=True)
+class RepetitionScan:
+    """Первые повторы (до лимита) и их точное общее число в книге.
+
+    Сканирование не останавливается на лимите: построения контекстов
+    пропускаются после лимита, но пары считаются до конца, поэтому
+    ``total`` честный — UI показывает «первые N из M» вместо молчаливого
+    обрезания и вместо миллионов строк таблицы.
+    """
+
+    repetitions: tuple[Repetition, ...]
+    total: int
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.repetitions)
+
+
+@dataclass(frozen=True)
+class ProofreadScan:
+    """Первые замечания корректора (до лимита) и их точное общее число."""
+
+    issues: tuple[ProofreadIssue, ...]
+    total: int
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.issues)
+
+
 def join_chapters_with_spans(
     chapters,
 ) -> tuple[str, tuple[tuple[int, int], ...]]:

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import bisect
+import heapq
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -23,7 +24,9 @@ from .models import (
     MentionRow,
     MentionTable,
     ProofreadIssue,
+    ProofreadScan,
     Repetition,
+    RepetitionScan,
     SentenceInfo,
     WordCount,
 )
@@ -87,13 +90,40 @@ def dialogue_balance(text: str) -> DialogueBalance:
     )
 
 
+def _word_counter(text: str) -> Counter[str]:
+    """Частоты слов ``\\w+`` в нижнем регистре одним проходом по тексту."""
+    return Counter(_WORD_RE.findall(text.lower()))
+
+
 def water_percentage(text: str) -> float:
     """Процент стоп-слов («водность») среди всех слов ``\\w+`` в нижнем регистре."""
-    words = _WORD_RE.findall(text.lower())
-    if not words:
-        return 0.0
-    stop_count = sum(1 for w in words if w in STOP_WORDS)
-    return (stop_count / len(words)) * 100
+    percent, _ = water_and_top_words(text, limit=0)
+    return percent
+
+
+def water_and_top_words(text: str, limit: int = 50) -> tuple[float, list[WordCount]]:
+    """Водность и топ слов за ОДИН проход токенизации (perf-аудит §5.1).
+
+    Раньше вкладки «Общее» и «Слова» независимо токенизировали весь текст
+    (на книге в 32 млн знаков — сотни миллисекунд каждая). Здесь один
+    ``Counter`` обслуживает оба результата. Порядок ``top_words`` при равных
+    счётчиках — порядок первого появления, как в legacy (``Counter``
+    сохраняет порядок вставки; фильтрация не меняет относительный порядок).
+    """
+    counter = _word_counter(text)
+    total_words = sum(counter.values())
+    if not total_words:
+        return 0.0, []
+    stop_count = sum(
+        count for word, count in counter.items() if word in STOP_WORDS
+    )
+    percent = (stop_count / total_words) * 100
+    top = [
+        WordCount(word, count)
+        for word, count in counter.most_common()
+        if word not in STOP_WORDS and len(word) > 1 and not word.isdigit()
+    ][:limit]
+    return percent, top
 
 
 def water_level(percent: float) -> str:
@@ -114,11 +144,8 @@ def top_words(text: str, limit: int = 50) -> list[WordCount]:
     Порядок при равных счётчиках — порядок первого появления
     (``Counter.most_common``), как в legacy.
     """
-    words = _WORD_RE.findall(text.lower())
-    filtered = [
-        w for w in words if w not in STOP_WORDS and len(w) > 1 and not w.isdigit()
-    ]
-    return [WordCount(word, count) for word, count in Counter(filtered).most_common(limit)]
+    _, top = water_and_top_words(text, limit=limit)
+    return top
 
 
 # --- Вкладка «Предложения» ---------------------------------------------------
@@ -131,28 +158,54 @@ def longest_sentences(chapters: list[Chapter], limit: int = 50) -> list[Sentence
     длина > 15 символов, есть кириллические/латинские буквы, не заканчивается
     на «:». Сортировка стабильна при равных длинах (порядок глав и текста).
     """
-    sentences: list[SentenceInfo] = []
+    # Потоковая куча размера ``limit``: SentenceInfo создаётся только для
+    # попадающих в топ, книга из миллионов предложений не материализуется
+    # целиком и не сортируется. Ключ (word_count, -seq): seq — порядковый
+    # номер по книге; при равной длине раньше встреченное предложение
+    # вытесняет позже встреченное - точь-в-точь как стабильная
+    # сортировка прежней реализации.
+    if limit <= 0:
+        return []
+    heap: list[tuple[int, int, SentenceInfo]] = []
+    seq = 0
     for chapter in chapters:
         for raw in _SENTENCE_SPLIT_RE.split(chapter.content):
             s = raw.strip()
             if len(s) > 15 and _LETTER_RE.search(s) and not s.endswith(":"):
-                sentences.append(
-                    SentenceInfo(
-                        word_count=len(s.split()),
-                        chapter_title=chapter.title,
-                        text=s,
+                word_count = len(s.split())
+                key = (word_count, -seq)
+                seq += 1
+                if len(heap) < limit:
+                    heapq.heappush(
+                        heap,
+                        (*key, SentenceInfo(
+                            word_count=word_count,
+                            chapter_title=chapter.title,
+                            text=s,
+                        )),
                     )
-                )
-    sentences.sort(key=lambda item: item.word_count, reverse=True)
-    return sentences[:limit]
+                elif key > heap[0][:2]:
+                    heapq.heapreplace(
+                        heap,
+                        (*key, SentenceInfo(
+                            word_count=word_count,
+                            chapter_title=chapter.title,
+                            text=s,
+                        )),
+                    )
+    heap.sort(key=lambda entry: (-entry[0], -entry[1]))
+    return [entry[2] for entry in heap]
 
 
 # --- Вкладка «Повторы» -------------------------------------------------------
 
 
 def find_repetitions(
-    chapters: list[Chapter], *, window_size: int = 40
-) -> list[Repetition]:
+    chapters: list[Chapter],
+    *,
+    window_size: int = 40,
+    limit: int | None = None,
+) -> RepetitionScan:
     """Близкие повторы слов внутри каждой главы (тавтологии).
 
     Для каждого слова ищется его следующее вхождение в пределах
@@ -170,8 +223,15 @@ def find_repetitions(
     вхождение ищется бинарным поиском — O(n log n) вместо вложенного
     окна O(n·window). Порядок и состав результатов совпадают с наивным
     перебором (покрыто дифференциальным тестом).
+
+    ``limit`` ограничивает число ВОЗВРАЩАЕМЫХ записей (``None`` — без
+    ограничения); подсчёт пар при этом не останавливается: ``total``
+    в скане — точное число повторов по книге, а построения контекстов
+    после лимита пропускаются. На книге с сотнями тысяч повторов прежняя
+    версия строила все записи, и UI вставлял их все в таблицу.
     """
     repetitions: list[Repetition] = []
+    total = 0
     for chapter in chapters:
         words = _WORD_RE.findall(chapter.content)
         lowered = [w.lower() for w in words]
@@ -191,6 +251,9 @@ def find_repetitions(
             if j >= window_size:
                 continue
 
+            total += 1
+            if limit is not None and len(repetitions) >= limit:
+                continue  # контекст дальше лимита не строим — только счёт
             pair_index = i + j
             start = max(0, i - 3)
             end = min(len(words), pair_index + 4)
@@ -208,7 +271,7 @@ def find_repetitions(
                     context=" ".join(marked),
                 )
             )
-    return repetitions
+    return RepetitionScan(repetitions=tuple(repetitions), total=total)
 
 
 # --- Вкладка «Герои» ---------------------------------------------------------
@@ -409,7 +472,7 @@ _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,:;!?])")
 _MISSING_SPACE_RE = re.compile(r"([.,:;!?])([а-яА-Яa-zA-Z])")
 
 
-def proofread(text: str) -> list[ProofreadIssue]:
+def proofread(text: str, *, limit: int | None = None) -> ProofreadScan:
     """Построчная проверка трёх правил оформления, как в legacy.
 
     По каждому непустому полю строки — не более одного замечания на правило:
@@ -417,15 +480,28 @@ def proofread(text: str) -> list[ProofreadIssue]:
     после знака перед буквой. Контекст — вся строка с помеченным местом
     (правила 2–3 метят только первое вхождение — как нашла регулярка;
     legacy заменял все одинаковые подстроки). Пустые строки пропускаются.
+
+    ``limit`` ограничивает число ВОЗВРАЩАЕМЫХ замечаний (``None`` — без
+    ограничения); скан при этом не останавливается: ``total`` в результате
+    — точное число замечаний по всему тексту, а строки-контексты после
+    лимита не строятся.
     """
     issues: list[ProofreadIssue] = []
+    total = 0
+
+    def record(issue: ProofreadIssue) -> None:
+        nonlocal total
+        total += 1
+        if limit is None or len(issues) < limit:
+            issues.append(issue)
+
     for line_number, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
 
         if "  " in line:
-            issues.append(
+            record(
                 ProofreadIssue(
                     DOUBLE_SPACE_LABEL,
                     line.replace("  ", "[__]"),
@@ -435,7 +511,7 @@ def proofread(text: str) -> list[ProofreadIssue]:
 
         found = _SPACE_BEFORE_PUNCT_RE.search(line)
         if found:
-            issues.append(
+            record(
                 ProofreadIssue(
                     SPACE_BEFORE_PUNCT_LABEL,
                     line.replace(found.group(0), f"[_]{found.group(1)}", 1),
@@ -447,11 +523,11 @@ def proofread(text: str) -> list[ProofreadIssue]:
         # Проверка на числа в legacy недостижима (вторая группа —
         # только буквы); сохранена для паритета с оригиналом.
         if found and not (found.group(1) == "." and found.group(2).isdigit()):
-            issues.append(
+            record(
                 ProofreadIssue(
                     MISSING_SPACE_LABEL,
                     line.replace(found.group(0), f"{found.group(1)}|{found.group(2)}", 1),
                     line_number,
                 )
             )
-    return issues
+    return ProofreadScan(issues=tuple(issues), total=total)
