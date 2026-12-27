@@ -1,9 +1,14 @@
 """Шрифты: встроенные семейства, импорт пользовательских, панель «Aa»."""
 
 import shutil
+import struct
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QComboBox
 
+import book_analyzer.ui.settings_dialog as settings_module
 from book_analyzer.ui import fonts as font_registry
 from book_analyzer.ui.fonts import bundled_fonts_dir, iter_font_files
 from book_analyzer.ui.settings_dialog import SettingsDialog
@@ -130,3 +135,171 @@ def test_reader_default_spacing_from_config(config, loaded_window):
     assert reader is not None
     document = reader.text_area.document()
     assert document.firstBlock().blockFormat().lineHeight() == pytest.approx(140.0)
+
+
+# --- превью семейств в комбобоксах (#57) --------------------------------------
+
+
+def test_combo_font_previews_use_item_families(qtbot):
+    combo = QComboBox()
+    qtbot.addWidget(combo)
+    combo.addItems(["Literata", "PT Serif"])
+    font_registry.set_combo_font_previews(combo)
+    for index in range(combo.count()):
+        preview = combo.itemData(index, Qt.ItemDataRole.FontRole)
+        assert isinstance(preview, QFont)
+        assert preview.family() == combo.itemText(index)
+
+
+def test_settings_and_reader_combos_have_previews(qtbot, config, loaded_window):
+    dialog = SettingsDialog(config)
+    qtbot.addWidget(dialog)
+    first = dialog.font_combo.itemData(0, Qt.ItemDataRole.FontRole)
+    assert isinstance(first, QFont)
+    assert first.family() == dialog.font_combo.itemText(0)
+
+    reader = loaded_window.open_reader()
+    assert reader is not None
+    combo = reader.typography_font_combo
+    preview = combo.itemData(0, Qt.ItemDataRole.FontRole)
+    assert isinstance(preview, QFont)
+    assert preview.family() == combo.itemText(0)
+
+
+# --- кириллица в cmap (#57) ----------------------------------------------------
+
+
+def _synthetic_font(segments) -> bytes:
+    """Минимальный sfnt с cmap формата 4 (сегменты start..end, idRangeOffset=0)."""
+    seg_count = len(segments) + 1  # завершающий сегмент 0xFFFF
+    ends = [end for _start, end, _delta in segments] + [0xFFFF]
+    starts = [start for start, _end, _delta in segments] + [0xFFFF]
+    deltas = [delta for _start, _end, delta in segments] + [1]
+
+    def words(values, fmt=">H"):
+        return b"".join(struct.pack(fmt, value) for value in values)
+
+    subtable = struct.pack(">HHHHHHH", 4, 0, 0, seg_count * 2, 0, 0, 0)
+    subtable += words(ends) + struct.pack(">H", 0)  # reservedPad
+    subtable += words(starts) + words(deltas, ">h") + words([0] * seg_count)
+    cmap = struct.pack(">HH", 0, 1) + struct.pack(">HHI", 3, 1, 12) + subtable
+    header = struct.pack(">IHHHH", 0x00010000, 1, 0, 0, 0)
+    record = b"cmap" + struct.pack(">III", 0, 12 + 16, len(cmap))
+    return header + record + cmap
+
+
+def test_cmap_bundled_fonts_support_cyrillic():
+    for path in iter_font_files(bundled_fonts_dir()):
+        assert font_registry.font_supports_cyrillic(path), path.name
+
+
+def test_cmap_latin_only_font_has_no_cyrillic(tmp_path):
+    latin_only = tmp_path / "latin.ttf"
+    latin_only.write_bytes(_synthetic_font([(0x41, 0x5A, 1 - 0x41)]))  # A–Z
+    assert font_registry.font_supports_cyrillic(latin_only) is False
+
+
+def test_cmap_synthetic_cyrillic_font_detected(tmp_path):
+    cyrillic = tmp_path / "cyr.ttf"
+    cyrillic.write_bytes(
+        _synthetic_font(
+            [
+                (0x410, 0x42F, 1 - 0x410),  # А–Я
+                (0x430, 0x44F, 1 - 0x430),  # а–я
+            ]
+        )
+    )
+    assert font_registry.font_supports_cyrillic(cyrillic) is True
+
+
+def test_cmap_unreadable_file_does_not_block(tmp_path):
+    junk = tmp_path / "junk.ttf"
+    junk.write_bytes("это вообще не шрифт".encode())
+    assert font_registry.font_supports_cyrillic(junk) is True  # не предупреждаем ложно
+    assert font_registry.font_supports_cyrillic(tmp_path / "missing.ttf") is True
+
+
+def test_import_warns_when_font_lacks_cyrillic(qtbot, config, tmp_path, monkeypatch):
+    dialog = SettingsDialog(config)
+    qtbot.addWidget(dialog)
+    source = tmp_path / "PTSerif-Regular.ttf"
+    shutil.copyfile(bundled_fonts_dir() / "PTSerif-Regular.ttf", source)
+
+    monkeypatch.setattr(settings_module, "font_supports_cyrillic", lambda path: False)
+    warnings = []
+
+    class _FakeMessageBox:
+        @staticmethod
+        def warning(*args, **kwargs):
+            warnings.append(args)
+
+    monkeypatch.setattr(settings_module, "QMessageBox", _FakeMessageBox)
+    families = dialog.add_custom_font_file(source)
+
+    assert families == ["PT Serif"]  # импорт всё равно состоялся
+    assert len(warnings) == 1
+    assert "кириллиц" in warnings[0][2]
+
+
+def test_import_silent_when_font_has_cyrillic(qtbot, config, tmp_path, monkeypatch):
+    dialog = SettingsDialog(config)
+    qtbot.addWidget(dialog)
+    source = tmp_path / "PTSerif-Regular.ttf"
+    shutil.copyfile(bundled_fonts_dir() / "PTSerif-Regular.ttf", source)
+
+    warnings = []
+
+    class _FakeMessageBox:
+        @staticmethod
+        def warning(*args, **kwargs):
+            warnings.append(args)
+
+    monkeypatch.setattr(settings_module, "QMessageBox", _FakeMessageBox)
+    dialog.add_custom_font_file(source)
+    assert warnings == []
+
+
+# --- размер шрифта интерфейса (#57) --------------------------------------------
+
+
+def test_ensure_registered_applies_interface_size(qapp, config):
+    previous = qapp.font()
+    try:
+        config.set("interface_font_size", 21)
+        font_registry.ensure_fonts_registered(config)
+        assert qapp.font().family() == "Literata"
+        assert qapp.font().pointSize() == 21
+    finally:
+        qapp.setFont(previous)
+
+
+def test_interface_font_size_setting_roundtrip(qtbot, qapp, config):
+    previous = qapp.font()
+    try:
+        config.set("interface_font_size", 18)
+        dialog = SettingsDialog(config)
+        qtbot.addWidget(dialog)
+        assert dialog.interface_font_size_spin.value() == 18
+
+        dialog.interface_font_size_spin.setValue(9)
+        dialog.save_and_apply()
+        assert config.get("interface_font_size") == 9
+        assert qapp.font().pointSize() == 9  # применён сразу, без перезапуска
+    finally:
+        qapp.setFont(previous)
+
+
+def test_interface_font_size_zero_means_system(qtbot, qapp, config):
+    previous = qapp.font()
+    try:
+        dialog = SettingsDialog(config)
+        qtbot.addWidget(dialog)
+        assert dialog.interface_font_size_spin.value() == 0
+        dialog.interface_font_size_spin.setValue(15)
+        dialog.interface_font_size_spin.setValue(0)
+        dialog.save_and_apply()
+        assert config.get("interface_font_size") == 0
+        # Размер не задан: apply не меняет системный (остался прежний).
+        assert qapp.font().pointSize() == previous.pointSize()
+    finally:
+        qapp.setFont(previous)

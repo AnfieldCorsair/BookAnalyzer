@@ -32,9 +32,12 @@ from PySide6.QtWidgets import (
 
 from book_analyzer.config import DEFAULT_THEMES, ConfigManager
 from book_analyzer.ui.fonts import (
+    apply_interface_font,
     ensure_fonts_registered,
     font_families,
+    font_supports_cyrillic,
     import_font_file,
+    set_combo_font_previews,
 )
 from book_analyzer.ui.theme import THEMES, get_stylesheet, resolve_theme
 
@@ -150,6 +153,7 @@ class SettingsDialog(QDialog):
             # на Linux): не теряем его молча при сохранении, а показываем первым.
             self.font_combo.insertItem(0, current_font)
             index = 0
+        set_combo_font_previews(self.font_combo)
         self.font_combo.setCurrentIndex(index)
         font_layout.addWidget(self.font_combo)
         self.import_font_button = QPushButton("Импорт…")
@@ -177,6 +181,20 @@ class SettingsDialog(QDialog):
         except (TypeError, ValueError):
             self.line_spacing_spin.setValue(120)
         form.addRow("Интервал строк:", self.line_spacing_spin)
+
+        self.interface_font_size_spin = QSpinBox()
+        self.interface_font_size_spin.setObjectName("interfaceFontSizeSpin")
+        self.interface_font_size_spin.setRange(0, 24)
+        self.interface_font_size_spin.setToolTip(
+            "Размер шрифта всего интерфейса приложения; 0 — системный размер"
+        )
+        try:
+            self.interface_font_size_spin.setValue(
+                int(config.get("interface_font_size") or 0)
+            )
+        except (TypeError, ValueError):
+            self.interface_font_size_spin.setValue(0)
+        form.addRow("Размер интерфейса:", self.interface_font_size_spin)
 
         # Редактор горячих клавиш читалки (#26): по одной основной
         # последовательности на действие; пусто — действие отключено,
@@ -225,13 +243,27 @@ class SettingsDialog(QDialog):
         return "Dark"
 
     def add_custom_font_file(self, source: str | Path) -> list[str]:
-        """Импортировать файл шрифта и отразить семейства в комбобоксе."""
+        """Импортировать файл шрифта и отразить семейства в комбобоксе.
+
+        Шрифт без кириллицы импортируется как есть, но предупреждаем:
+        русский текст книги в нём заменяется системной подменой.
+        """
         families = import_font_file(source, self._config.fonts_dir)
         for family in families:
             if self.font_combo.findText(family) < 0:
                 self.font_combo.addItem(family)
         if families:
+            set_combo_font_previews(self.font_combo)
             self.font_combo.setCurrentText(families[0])
+            if not font_supports_cyrillic(source):
+                QMessageBox.warning(
+                    self,
+                    "Шрифт без кириллицы",
+                    f"Шрифт «{families[0]}» не содержит кириллических глифов: "
+                    "русский текст будет заменяться системным шрифтом "
+                    "или показываться пустыми квадратами. "
+                    "Для книг на русском лучше выбрать гарнитуру с кириллицей.",
+                )
         return families
 
     def _import_font_clicked(self) -> None:
@@ -287,7 +319,9 @@ class SettingsDialog(QDialog):
                 "font_family": self.font_combo.currentText(),
                 "font_size": self.font_size_spin.value(),
                 "line_spacing": self.line_spacing_spin.value(),
+                "interface_font_size": self.interface_font_size_spin.value(),
                 "reader_shortcuts": self._collected_shortcuts(),
             }
         )
+        apply_interface_font(self.interface_font_size_spin.value() or None)
         self.accept()
