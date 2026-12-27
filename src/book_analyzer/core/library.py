@@ -87,8 +87,28 @@ class BookRecord:
     size_bytes: int = 0
     cover: str = ""  # имя файла обложки в папке covers/, пусто — нет обложки
     collection: str = ""  # пользовательская коллекция (полка), пусто — без неё
+    # Пользовательские правки метаданных (диалог свойств книги): пустое
+    # значение — брать выведенное из файла книги (title/author/cover).
+    custom_title: str = ""
+    custom_author: str = ""
+    custom_cover: str = ""  # имя файла своей обложки в covers/, пусто — встроенная
     added_at: str = ""
     last_opened_at: str = ""
+
+    @property
+    def display_title(self) -> str:
+        """Название для UI: пользовательское, иначе выведенное из файла."""
+        return self.custom_title or self.title
+
+    @property
+    def display_author(self) -> str:
+        """Автор для UI: пользовательский, иначе выведенный из файла."""
+        return self.custom_author or self.author
+
+    @property
+    def effective_cover(self) -> str:
+        """Имя файла обложки для показа: своя поверх встроенной, пусто — нет."""
+        return self.custom_cover or self.cover
 
     def to_dict(self) -> dict:
         return {
@@ -102,6 +122,9 @@ class BookRecord:
             "size_bytes": self.size_bytes,
             "cover": self.cover,
             "collection": self.collection,
+            "custom_title": self.custom_title,
+            "custom_author": self.custom_author,
+            "custom_cover": self.custom_cover,
             "added_at": self.added_at,
             "last_opened_at": self.last_opened_at,
         }
@@ -141,6 +164,10 @@ class BookRecord:
             cover=text_field("cover"),
             # Поле появилось после v1 стора: старые записи без него — без коллекции.
             collection=text_field("collection"),
+            # Поля пользовательских метаданных (#56): у старых записей пусты.
+            custom_title=text_field("custom_title"),
+            custom_author=text_field("custom_author"),
+            custom_cover=text_field("custom_cover"),
             added_at=text_field("added_at"),
             last_opened_at=text_field("last_opened_at"),
         )
@@ -195,6 +222,9 @@ def build_record(
     size_bytes: int = 0,
     cover: str = "",
     collection: str = "",
+    custom_title: str = "",
+    custom_author: str = "",
+    custom_cover: str = "",
     text: str | None = None,
     now: str | None = None,
 ) -> BookRecord:
@@ -216,6 +246,9 @@ def build_record(
         size_bytes=max(0, size_bytes),
         cover=cover,
         collection=collection.strip(),
+        custom_title=custom_title.strip(),
+        custom_author=custom_author.strip(),
+        custom_cover=custom_cover,
         added_at=moment,
         last_opened_at=moment,
     )
@@ -301,12 +334,12 @@ def find_file_by_book_id(
 def sort_records(records: list[BookRecord], order: str = "recent") -> list[BookRecord]:
     """Порядок карточек библиотеки: недавние / по названию / по автору."""
     if order == "title":
-        key = lambda r: (r.title.casefold(), r.author.casefold())
+        key = lambda r: (r.display_title.casefold(), r.display_author.casefold())
     elif order == "author":
         # Без автора — в конец: флаг 1 у пустого автора, 0 у указанного.
         key = lambda r: (
-            (1, "") if not r.author else (0, r.author.casefold()),
-            r.title.casefold(),
+            (1, "") if not r.display_author else (0, r.display_author.casefold()),
+            r.display_title.casefold(),
         )
     else:
         key = lambda r: (r.last_opened_at, r.added_at)

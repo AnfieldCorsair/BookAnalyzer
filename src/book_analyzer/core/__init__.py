@@ -23,6 +23,7 @@ from .analysis import (
     water_percentage,
 )
 from .annotations import (
+    DEFAULT_COLOR,
     HIGHLIGHT_COLOR_LABELS,
     HIGHLIGHT_COLORS,
     MAX_QUOTE_LENGTH,
@@ -162,6 +163,7 @@ __all__ = [
     "BACKUP_VERSION",
     "BOOK_SUFFIXES",
     "COVER_MEDIA_EXTENSIONS",
+    "DEFAULT_COLOR",
     "DEFAULT_MAX_HITS",
     "DOUBLE_SPACE_LABEL",
     "HIGHLIGHT_COLORS",

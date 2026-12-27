@@ -193,6 +193,13 @@ class LibraryStore:
         candidate = self.covers_dir / Path(record.cover).name
         return candidate if candidate.is_file() else None
 
+    def custom_cover_path(self, record: BookRecord) -> Path | None:
+        """Полный путь к файлу пользовательской обложки, если она есть."""
+        if not record.custom_cover:
+            return None
+        candidate = self.covers_dir / Path(record.custom_cover).name
+        return candidate if candidate.is_file() else None
+
     def _write_cover(self, book_id: str, cover_data: tuple[bytes, str]) -> str:
         """Записать обложку в covers/; вернуть имя файла или "" при отказе."""
         data, media_type = cover_data
@@ -303,10 +310,21 @@ class LibraryStore:
             and previous.book_id == record.book_id
         ):
             collection_name = previous.collection
+        # Пользовательские название/автор/обложка (диалог свойств, #56) —
+        # та же защита: свежевыведенные из файла значения их не затирают.
+        # При смене хэша книги (previous найден по пути) оверрайды не
+        # переносятся — как и коллекция, они привязаны к содержимому.
+        same_book = previous is not None and previous.book_id == record.book_id
+        custom_title = record.custom_title or (previous.custom_title if same_book else "")
+        custom_author = record.custom_author or (previous.custom_author if same_book else "")
+        custom_cover = record.custom_cover or (previous.custom_cover if same_book else "")
         merged = replace(
             record,
             cover=cover_name,
             collection=collection_name,
+            custom_title=custom_title,
+            custom_author=custom_author,
+            custom_cover=custom_cover,
             added_at=previous.added_at if previous is not None and previous.added_at else record.added_at or moment,
             last_opened_at=moment,
         )
@@ -323,6 +341,8 @@ class LibraryStore:
             return False
         if record.cover:
             self._delete_cover_file(record.cover)
+        if record.custom_cover:
+            self._delete_cover_file(record.custom_cover)
         self.save()
         return True
 
@@ -403,6 +423,73 @@ class LibraryStore:
             {r.collection for r in self._books.values() if r.collection},
             key=str.casefold,
         )
+
+    # --- пользовательские метаданные (диалог свойств книги, #56) ----------
+
+    def set_custom_title(self, book_id: str, title: str) -> BookRecord | None:
+        """Своё название карточки; пустое — снова выведенное из файла."""
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        updated = replace(record, custom_title=title.strip())
+        self._books[book_id] = updated
+        self.save()
+        return updated
+
+    def set_custom_author(self, book_id: str, author: str) -> BookRecord | None:
+        """Свой автор карточки; пустой — снова выведенный из файла."""
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        updated = replace(record, custom_author=author.strip())
+        self._books[book_id] = updated
+        self.save()
+        return updated
+
+    def set_custom_cover(
+        self, book_id: str, data: bytes, extension: str
+    ) -> BookRecord | None:
+        """Своя обложка из файла пользователя: ``<book_id>-custom<ext>``.
+
+        Расширение нормализуется (``.jpeg`` → ``.jpg``) и проверяется по
+        тем же типам, что и встроенные обложки; пустые/oversized данные и
+        неизвестное расширение — ``None`` без изменения записи.
+        """
+        record = self._books.get(book_id)
+        if record is None or not data or len(data) > MAX_COVER_SIZE:
+            return None
+        ext = extension.strip().lower()
+        if not ext.startswith("."):
+            ext = "." + ext
+        if ext == ".jpeg":
+            ext = ".jpg"
+        if ext not in set(COVER_MEDIA_EXTENSIONS.values()):
+            return None
+        filename = f"{book_id}-custom{ext}"
+        try:
+            self.covers_dir.mkdir(parents=True, exist_ok=True)
+            (self.covers_dir / filename).write_bytes(data)
+        except OSError as exc:
+            logger.warning("Не удалось записать обложку %s: %s", filename, exc)
+            return None
+        if record.custom_cover and record.custom_cover != filename:
+            self._delete_cover_file(record.custom_cover)
+        updated = replace(record, custom_cover=filename)
+        self._books[book_id] = updated
+        self.save()
+        return updated
+
+    def clear_custom_cover(self, book_id: str) -> BookRecord | None:
+        """Убрать свою обложку (покажем встроенную или генерированную)."""
+        record = self._books.get(book_id)
+        if record is None:
+            return None
+        if record.custom_cover:
+            self._delete_cover_file(record.custom_cover)
+        updated = replace(record, custom_cover="")
+        self._books[book_id] = updated
+        self.save()
+        return updated
 
     def touch(self, book_id: str, *, save: bool = True) -> BookRecord | None:
         """Отметить книгу только что открытой (без изменения метаданных)."""
