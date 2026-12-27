@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QIcon,
     QKeySequence,
     QMouseEvent,
@@ -1620,6 +1621,11 @@ class ReaderWindow(QWidget):
         has_selection = cursor.hasSelection()
         annotation_at = self._annotation_at_point(pos)
         if has_selection:
+            copy_action = QAction("Копировать", menu)
+            copy_action.triggered.connect(
+                lambda _checked=False: self._copy_selection_to_clipboard()
+            )
+            menu.addAction(copy_action)
             create_action = QAction("Выделить", menu)
             create_action.triggered.connect(
                 lambda: self.create_annotation_from_selection()
@@ -1655,6 +1661,11 @@ class ReaderWindow(QWidget):
                 )
             )
             menu.addAction(delete_action)
+        chapter_action = QAction("Копировать главу", menu)
+        chapter_action.triggered.connect(
+            lambda _checked=False: self._copy_chapter_to_clipboard()
+        )
+        menu.addAction(chapter_action)
         menu.addSeparator()
         panel_action = QAction("Панель заметок", menu)
         panel_action.setCheckable(True)
@@ -1667,6 +1678,44 @@ class ReaderWindow(QWidget):
         text, ok = QInputDialog.getMultiLineText(self, "Заметка", "Текст заметки:")
         if ok:
             self.create_annotation_from_selection(note=text)
+
+    # --- Копирование в буфер обмена -------------------------------------------
+
+    def _reader_status(self, message: str) -> None:
+        """Статус-подсказка главному окну (если читалка встроена); без — молча."""
+        status_bar = getattr(self.window(), "statusBar", None)
+        if callable(status_bar):
+            status_bar().showMessage(message, 3000)
+
+    def _copy_selection_to_clipboard(self) -> None:
+        """Выделенный фрагмент — в буфер (абзацы QTextEdit идут с \\u2029)."""
+        cursor = self.text_area.textCursor()
+        if not cursor.hasSelection():
+            return
+        text = cursor.selectedText().replace("\u2029", "\n")
+        QGuiApplication.clipboard().setText(text)
+        self._reader_status("Выделение скопировано в буфер обмена")
+
+    @staticmethod
+    def _chapter_clipboard_text(chapter: Chapter) -> str:
+        """Текст главы для буфера: заголовок + тело (если тело уже с заголовка — как есть)."""
+        title = chapter.title.strip()
+        if title and not chapter.content.casefold().startswith(title.casefold()):
+            return f"{title}\n\n{chapter.content}"
+        return chapter.content
+
+    def _copy_chapter_to_clipboard(self) -> None:
+        """Текущая глава целиком — в буфер обмена (в непрерывном режиме — глава под серединой экрана)."""
+        if not self._chapters:
+            return
+        index = (
+            self._current_index
+            if 0 <= self._current_index < len(self._chapters)
+            else 0
+        )
+        chapter = self._chapters[index]
+        QGuiApplication.clipboard().setText(self._chapter_clipboard_text(chapter))
+        self._reader_status(f"Глава «{chapter.title}» скопирована в буфер обмена")
 
     # --- Прогресс и оставшееся время -------------------------------------------
 
