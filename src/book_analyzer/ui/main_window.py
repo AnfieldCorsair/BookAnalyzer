@@ -1718,6 +1718,7 @@ class MainWindow(QMainWindow):
             del self._analytics_cache[key]
         self._stack.removeWidget(analytics)
         analytics.hide()
+        analytics.shutdown_background_work()
         analytics.deleteLater()
         self._stack.setCurrentWidget(self.home_page)
 
@@ -1732,6 +1733,8 @@ class MainWindow(QMainWindow):
                 continue
             self._stack.removeWidget(evicted)
             evicted.hide()
+            if isinstance(evicted, AnalyticsWindow):
+                evicted.shutdown_background_work()
             evicted.deleteLater()
 
     def _retire_analytics(self) -> None:

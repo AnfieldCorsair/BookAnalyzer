@@ -13,6 +13,7 @@ from __future__ import annotations
 import bisect
 import re
 from collections import Counter
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Literal
 
@@ -333,6 +334,7 @@ def count_mentions(
     chapters: list[Chapter],
     names: list[str],
     mode: MentionMode = "substring",
+    cancel_check: Callable[[], bool] | None = None,
 ) -> MentionTable:
     """Подсчёт упоминаний каждого имени по каждой главе.
 
@@ -346,12 +348,17 @@ def count_mentions(
 
     Имена из нескольких слов («Анна Каренина») в точных режимах ищутся
     последовательностью словоформ подряд.
+
+    ``cancel_check`` (как в папковом поиске): если вернёт True между
+    главами — ``InterruptedError`` (фоновый воркер тогда просто выходит).
     """
     if mode not in MENTION_MODES:
         raise ValueError(f"Неизвестный режим подсчёта героев: {mode!r}")
     rows: list[MentionRow] = []
     if mode == "substring":
         for chapter in chapters:
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError
             content_lower = chapter.content.lower()
             counts = tuple(content_lower.count(name.lower()) for name in names)
             rows.append(MentionRow(chapter_title=chapter.title, counts=counts))
@@ -365,6 +372,8 @@ def count_mentions(
 
     wanted = [name_keys(name) for name in names]
     for chapter in chapters:
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError
         tokens = _word_tokens(chapter.content)
         if mode == "morphology":
             keys = [russian_stem(token) for token in tokens]

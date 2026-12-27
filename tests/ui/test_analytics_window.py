@@ -13,6 +13,9 @@ def open_analytics(qtbot, loaded_window):
     window = loaded_window.open_analytics()
     assert window is not None
     qtbot.addWidget(window)
+    # Бета: расчёт фоновый — дожидаемся готовности bundle (кэш окон не в счёт:
+    # свежее окно здесь всегда новое).
+    qtbot.waitUntil(lambda: window._bundle_state == "ready", timeout=10000)
     return window
 
 
@@ -59,7 +62,8 @@ def test_heroes_tab_dynamic_columns(qtbot, loaded_window):
     assert window.heroes_table.columnCount() == 1  # до запуска анализа
 
     window.heroes_edit.setText("Химик, Сигнал")
-    window.heroes_run_button.click()
+    with qtbot.waitSignal(window.heroes_ready, timeout=5000):
+        window.heroes_run_button.click()
     headers = [
         window.heroes_table.horizontalHeaderItem(i).text()
         for i in range(window.heroes_table.columnCount())
@@ -87,7 +91,8 @@ def test_heroes_exact_and_morphology_modes(qtbot, loaded_window):
     assert window.heroes_morpho_box.isChecked()
 
     window.heroes_edit.setText("Сигнал")
-    window.heroes_run_button.click()
+    with qtbot.waitSignal(window.heroes_ready, timeout=5000):
+        window.heroes_run_button.click()
 
     def signal_count() -> str:
         for row in range(window.heroes_table.rowCount()):
@@ -97,9 +102,12 @@ def test_heroes_exact_and_morphology_modes(qtbot, loaded_window):
 
     # «Сигнала не было, сигнал дважды сигнал»: морфология — 3, точное — 2.
     assert signal_count() == "3"
-    window.heroes_morpho_box.setChecked(False)  # обработчик сам пересчитает
+    # Обработчик сам пересчитает фоном — ждём heroes_ready на каждый тоггл.
+    with qtbot.waitSignal(window.heroes_ready, timeout=5000):
+        window.heroes_morpho_box.setChecked(False)
     assert signal_count() == "2"
-    window.heroes_exact_box.setChecked(False)
+    with qtbot.waitSignal(window.heroes_ready, timeout=5000):
+        window.heroes_exact_box.setChecked(False)
     assert not window.heroes_morpho_box.isEnabled()
     assert signal_count() == "3"  # подстрока: снова 3, но уже вместе с «Сигнала»
     assert window._config.get("analytics_heroes_exact") is False
@@ -111,3 +119,35 @@ def test_proofread_tab_flags_double_space(qtbot, loaded_window):
     window.tabs.setCurrentIndex(5)
     kinds = table_texts(window.proofread_table, column=0)
     assert "Двойной пробел" in kinds  # «пришёл,  чтобы» в тестовом тексте
+
+
+def test_bundle_cancel_then_retry(qtbot, config):
+    from book_analyzer.ui.analytics_window import AnalyticsWindow
+
+    # Большой текст: bundle заведомо не мгновенный, отмена успевает сработать.
+    window = AnalyticsWindow(None, SAMPLE_TEXT * 3000, config)
+    qtbot.addWidget(window)
+    assert window._bundle_state == "running"
+    assert not window.cancel_button.isHidden()
+
+    window.cancel_button.click()
+    qtbot.waitUntil(lambda: window._bundle_state == "cancelled", timeout=20000)
+    assert window.author_label.text().endswith("—")  # плейсхолдер цел
+    assert window.cancel_button.text() == "Повторить"
+
+    with qtbot.waitSignal(window.analysis_ready, timeout=30000):
+        window.cancel_button.click()
+    assert window._bundle_state == "ready"
+    assert "Авторский текст:" in window.author_label.text()
+    assert not window.author_label.text().endswith("—")
+    window.shutdown_background_work()
+
+
+def test_shutdown_background_work_stops_workers(qtbot, config):
+    from book_analyzer.ui.analytics_window import AnalyticsWindow
+
+    window = AnalyticsWindow(None, SAMPLE_TEXT * 800, config)
+    qtbot.addWidget(window)
+    window.shutdown_background_work()
+    assert not window._bundle_worker.isRunning()
+    assert not window._heroes_worker.isRunning()

@@ -2,13 +2,17 @@
 # Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 """«Лаборатория текста»: страница главного окна, шесть вкладок на QTabWidget.
 
-Расчёты — ленивые: вкладка считается при первом показе, чтобы страница не
-висла на больших книгах. Логика — ``book_analyzer.core.analysis``.
+Расчёты — фоновые (бета): при открытии страницы воркер считает все вкладки
+(кроме «Героев» — она по кнопке) в отдельном потоке; страница заполняется
+по готовности и не блокирует интерфейс на больших книгах. Логика —
+``book_analyzer.core.analysis``.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from typing import NamedTuple
+
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -28,6 +32,12 @@ from PySide6.QtWidgets import (
 from book_analyzer.config import DEFAULT_THEMES, ConfigManager
 from book_analyzer.core import (
     Chapter,
+    DialogueBalance,
+    MentionTable,
+    ProofreadIssue,
+    Repetition,
+    SentenceInfo,
+    WordCount,
     count_mentions,
     dialogue_balance,
     find_repetitions,
@@ -106,11 +116,100 @@ def _add_row(table: QTableWidget, values: list[str]) -> None:
         table.setItem(row, column, QTableWidgetItem(value))
 
 
+class _AnalyticsBundle(NamedTuple):
+    """Результат фонового расчёта всех вкладок одним проходом."""
+
+    balance: DialogueBalance
+    water_percent: float
+    words: tuple[WordCount, ...]
+    sentences: tuple[SentenceInfo, ...]
+    repetitions: tuple[Repetition, ...]
+    issues: tuple[ProofreadIssue, ...]
+
+
+class _AnalyticsWorker(QThread):
+    """Фоновый расчёт аналитики: bundle вкладок или «Герои» по кнопке.
+
+    Отмена — ``requestInterruption()``: bundle проверяет флаг между этапами
+    (этапы ядра монолитны, начавшийся этап дорабатывает до конца), герои —
+    между главами через ``cancel_check`` в ``count_mentions``.
+    """
+
+    bundle_done = Signal(object)  # _AnalyticsBundle
+    heroes_done = Signal(object)  # MentionTable
+    failed = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._job: tuple = ()
+
+    def start_bundle(self, text: str, chapters: list[Chapter]) -> None:
+        self._job = ("bundle", text, chapters)
+        self.start()
+
+    def start_heroes(
+        self, chapters: list[Chapter], names: list[str], mode: str
+    ) -> None:
+        self._job = ("heroes", chapters, names, mode)
+        self.start()
+
+    def run(self) -> None:
+        try:
+            if self._job[0] == "bundle":
+                _, text, chapters = self._job
+                if self.isInterruptionRequested():
+                    return
+                balance = dialogue_balance(text)
+                if self.isInterruptionRequested():
+                    return
+                water_percent = water_percentage(text)
+                if self.isInterruptionRequested():
+                    return
+                words = tuple(top_words(text))
+                if self.isInterruptionRequested():
+                    return
+                sentences = tuple(longest_sentences(chapters))
+                if self.isInterruptionRequested():
+                    return
+                repetitions = tuple(find_repetitions(chapters))
+                if self.isInterruptionRequested():
+                    return
+                issues = tuple(proofread(text))
+                if self.isInterruptionRequested():
+                    return
+                self.bundle_done.emit(
+                    _AnalyticsBundle(
+                        balance=balance,
+                        water_percent=water_percent,
+                        words=words,
+                        sentences=sentences,
+                        repetitions=repetitions,
+                        issues=issues,
+                    )
+                )
+            elif self._job[0] == "heroes":
+                _, chapters, names, mode = self._job
+                table = count_mentions(
+                    chapters,
+                    names,
+                    mode,
+                    cancel_check=self.isInterruptionRequested,
+                )
+                if not self.isInterruptionRequested():
+                    self.heroes_done.emit(table)
+        except InterruptedError:
+            return
+        except Exception as exc:  # noqa: BLE001 — обязаны доложить в UI, не падать
+            self.failed.emit(str(exc))
+
+
 class AnalyticsWindow(QWidget):
     """Страница «Лаборатории текста» по уже загруженному тексту книги."""
 
     back_requested = Signal()
     word_activated = Signal(str, bool)  # слово из топа частот -> поиск в читалке (слово, точная форма)
+    analysis_ready = Signal()  # фоновый bundle применён ко всем вкладкам
+    heroes_ready = Signal()  # таблица «Герои» пересчитана фоновым воркером
 
     def __init__(
         self,
@@ -137,13 +236,22 @@ class AnalyticsWindow(QWidget):
             )
         )
         self._chapters: list[Chapter] = group_micro_chapters(raw_chapters)
-        self._loaded_tabs: set[int] = set()
+        self._bundle_state = "idle"  # idle|running|ready|failed|cancelled
+        self._bundle_error = ""
+        self._notice = ""
+        self._heroes_running = False
+        self._bundle_worker = _AnalyticsWorker(self)
+        self._bundle_worker.bundle_done.connect(self._on_bundle_done)
+        self._bundle_worker.failed.connect(self._on_bundle_failed)
+        self._bundle_worker.finished.connect(self._on_bundle_finished)
+        self._heroes_worker = _AnalyticsWorker(self)
+        self._heroes_worker.heroes_done.connect(self._on_heroes_done)
+        self._heroes_worker.failed.connect(self._on_heroes_failed)
+        self._heroes_worker.finished.connect(self._on_heroes_finished)
 
         self.setObjectName("analyticsWindow")
         self._build_ui()
-
-        self.tabs.currentChanged.connect(self._load_tab)
-        self._load_tab(0)
+        self._start_bundle()
 
     # --- Построение UI -------------------------------------------------------
 
@@ -154,6 +262,14 @@ class AnalyticsWindow(QWidget):
         self.back_button.setObjectName("analyticsBackButton")
         self.back_button.clicked.connect(self.back_requested.emit)
         top_row.addWidget(self.back_button)
+        self.status_label = QLabel("")
+        self.status_label.setObjectName("analyticsStatusLabel")
+        top_row.addWidget(self.status_label)
+        self.cancel_button = QPushButton("Отменить")
+        self.cancel_button.setObjectName("analyticsCancelButton")
+        self.cancel_button.setVisible(False)
+        self.cancel_button.clicked.connect(self._on_cancel_or_retry)
+        top_row.addWidget(self.cancel_button)
         top_row.addStretch()
         layout.addLayout(top_row)
         self.tabs = QTabWidget()
@@ -287,40 +403,105 @@ class AnalyticsWindow(QWidget):
         proofread_layout.addWidget(self.proofread_table)
         self.tabs.addTab(proofread_tab, "Корректор")
 
-    # --- Ленивая загрузка вкладок -------------------------------------------
+    # --- Фоновый расчёт (бета) --------------------------------------------------
+    # Раньше вкладки считались лениво и синхронно при первом показе; на
+    # больших книгах страница подвисала. Теперь один воркер считает bundle
+    # всех вкладок при открытии, второй — «Героев» по кнопке; статус-строка
+    # показывает прогресс и даёт отменить/повторить.
 
-    def _load_tab(self, index: int) -> None:
-        if index in self._loaded_tabs:
+    def _start_bundle(self) -> None:
+        if self._bundle_worker.isRunning():
             return
-        self._loaded_tabs.add(index)
-        if index == 0:
-            self._load_general()
-        elif index == 1:
-            self._load_words()
-        elif index == 2:
-            self._load_sentences()
-        elif index == 3:
-            self._load_repetitions()
-        elif index == 5:
-            self._load_proofread()
-        # «Герои» (4) считаются по кнопке — загрузка пустая.
+        self._bundle_state = "running"
+        self._bundle_error = ""
+        self._notice = ""
+        self._update_status()
+        self._bundle_worker.start_bundle(self._text, self._chapters)
 
-    def _load_general(self) -> None:
-        balance = dialogue_balance(self._text)
+    def _on_bundle_done(self, bundle: _AnalyticsBundle) -> None:
+        self._bundle_state = "ready"
+        self._apply_bundle(bundle)
+        self._update_status()
+        self.analysis_ready.emit()
+
+    def _on_bundle_failed(self, message: str) -> None:
+        self._bundle_state = "failed"
+        self._bundle_error = message
+        self._update_status()
+
+    def _on_bundle_finished(self) -> None:
+        # Отмена пользователем: воркер вышел без bundle_done/failed.
+        if self._bundle_state == "running":
+            self._bundle_state = "cancelled"
+            self._update_status()
+
+    def _on_cancel_or_retry(self) -> None:
+        if self._bundle_worker.isRunning():
+            self._bundle_worker.requestInterruption()
+        elif self._heroes_worker.isRunning():
+            self._heroes_worker.requestInterruption()
+        elif self._bundle_state in ("failed", "cancelled"):
+            self._start_bundle()
+
+    def _update_status(self) -> None:
+        if self._bundle_state == "running":
+            self.status_label.setText("Считаем аналитику…")
+            self.cancel_button.setText("Отменить")
+            self.cancel_button.setVisible(True)
+        elif self._heroes_running:
+            self.status_label.setText("Считаем «Героев»…")
+            self.cancel_button.setText("Отменить")
+            self.cancel_button.setVisible(True)
+        elif self._bundle_state == "failed":
+            self.status_label.setText(
+                f"Не удалось посчитать аналитику: {self._bundle_error}"
+            )
+            self.cancel_button.setText("Повторить")
+            self.cancel_button.setVisible(True)
+        elif self._bundle_state == "cancelled":
+            self.status_label.setText("Расчёт аналитики отменён.")
+            self.cancel_button.setText("Повторить")
+            self.cancel_button.setVisible(True)
+        elif self._notice:
+            self.status_label.setText(self._notice)
+            self.cancel_button.setVisible(False)
+        else:
+            self.status_label.setText("")
+            self.cancel_button.setVisible(False)
+
+    def shutdown_background_work(self) -> None:
+        """Остановить фоновые воркеры и дождаться их (перед удалением окна)."""
+        for worker in (self._bundle_worker, self._heroes_worker):
+            if worker.isRunning():
+                worker.requestInterruption()
+                worker.wait()
+
+    def closeEvent(self, event) -> None:
+        self.shutdown_background_work()
+        super().closeEvent(event)
+
+    def _apply_bundle(self, bundle: _AnalyticsBundle) -> None:
+        self._apply_general(bundle)
+        self._apply_words(bundle)
+        self._apply_sentences(bundle)
+        self._apply_repetitions(bundle)
+        self._apply_proofread(bundle)
+
+    def _apply_general(self, bundle: _AnalyticsBundle) -> None:
+        balance = bundle.balance
         self.author_label.setText(f"Авторский текст: {balance.author_percent:.1f}%")
         self.dialogue_label.setText(f"Диалоги: {balance.dialogue_percent:.1f}%")
         self.balance_bar.set_percents(balance.author_percent)
-        percent = water_percentage(self._text)
-        self.water_label.setText(f"Процент стоп-слов: {percent:.1f}%")
-        self.water_level_label.setText(water_level(percent))
+        self.water_label.setText(f"Процент стоп-слов: {bundle.water_percent:.1f}%")
+        self.water_level_label.setText(water_level(bundle.water_percent))
 
-    def _load_words(self) -> None:
-        for item in top_words(self._text):
+    def _apply_words(self, bundle: _AnalyticsBundle) -> None:
+        for item in bundle.words:
             _add_row(self.words_table, [item.word, str(item.count)])
         self.words_table.resizeColumnsToContents()
 
-    def _load_sentences(self) -> None:
-        for sentence in longest_sentences(self._chapters):
+    def _apply_sentences(self, bundle: _AnalyticsBundle) -> None:
+        for sentence in bundle.sentences:
             _add_row(
                 self.sentences_table,
                 [str(sentence.word_count), sentence.chapter_title, sentence.preview],
@@ -331,13 +512,13 @@ class AnalyticsWindow(QWidget):
             )
         self.sentences_table.resizeColumnsToContents()
 
-    def _load_repetitions(self) -> None:
-        for rep in find_repetitions(self._chapters):
+    def _apply_repetitions(self, bundle: _AnalyticsBundle) -> None:
+        for rep in bundle.repetitions:
             _add_row(self.repetitions_table, [rep.chapter_title, rep.word, rep.context])
         self.repetitions_table.resizeColumnsToContents()
 
-    def _load_proofread(self) -> None:
-        for issue in proofread(self._text):
+    def _apply_proofread(self, bundle: _AnalyticsBundle) -> None:
+        for issue in bundle.issues:
             _add_row(
                 self.proofread_table,
                 [issue.kind, str(issue.line_number), issue.context],
@@ -376,8 +557,18 @@ class AnalyticsWindow(QWidget):
         if self.heroes_table.columnCount() > 1:
             self.run_heroes_analysis()
 
+    def _set_heroes_controls_enabled(self, enabled: bool) -> None:
+        self.heroes_edit.setEnabled(enabled)
+        self.heroes_exact_box.setEnabled(enabled)
+        self.heroes_morpho_box.setEnabled(
+            enabled and self.heroes_exact_box.isChecked()
+        )
+        self.heroes_run_button.setEnabled(enabled)
+
     def run_heroes_analysis(self) -> None:
-        """Пересчитать таблицу «Герои» по именам из поля ввода."""
+        """Запустить фоновый пересчёт «Героев» по именам из поля ввода."""
+        if self._heroes_worker.isRunning():
+            return
         names = parse_names(self.heroes_edit.text())
         if not names:
             return
@@ -387,17 +578,45 @@ class AnalyticsWindow(QWidget):
             mode = "morphology"
         else:
             mode = "exact"
-        table = count_mentions(self._chapters, names, mode)
+        self._notice = ""
+        self._heroes_running = True
+        self._set_heroes_controls_enabled(False)
+        self._update_status()
+        self._heroes_worker.start_heroes(self._chapters, names, mode)
+
+    def _on_heroes_done(self, table: MentionTable) -> None:
+        self._heroes_running = False
+        self._set_heroes_controls_enabled(True)
+        self._apply_heroes_table(table)
+        self._update_status()
+        self.heroes_ready.emit()
+
+    def _on_heroes_failed(self, message: str) -> None:
+        self._heroes_running = False
+        self._set_heroes_controls_enabled(True)
+        self._notice = f"«Герои»: не удалось посчитать — {message}"
+        self._update_status()
+
+    def _on_heroes_finished(self) -> None:
+        # Отмена пользователем: воркер вышел без heroes_done/failed.
+        if self._heroes_running:
+            self._heroes_running = False
+            self._set_heroes_controls_enabled(True)
+            self._notice = "«Герои»: расчёт отменён."
+            self._update_status()
+
+    def _apply_heroes_table(self, table: MentionTable) -> None:
+        names = table.names
         self.heroes_table.setColumnCount(1 + len(names))
         self.heroes_table.setHorizontalHeaderLabels(["Глава", *names])
         heroes_header = self.heroes_table.horizontalHeader()
         for column in range(1 + len(names)):
-            mode = (
+            resize_mode = (
                 QHeaderView.ResizeMode.Stretch
                 if column == 0
                 else QHeaderView.ResizeMode.ResizeToContents
             )
-            heroes_header.setSectionResizeMode(column, mode)
+            heroes_header.setSectionResizeMode(column, resize_mode)
         self.heroes_table.setRowCount(0)
         for row_data in table.rows:
             _add_row(
