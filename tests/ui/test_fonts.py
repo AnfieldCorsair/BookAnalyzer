@@ -303,3 +303,31 @@ def test_interface_font_size_zero_means_system(qtbot, qapp, config):
         assert qapp.font().pointSize() == previous.pointSize()
     finally:
         qapp.setFont(previous)
+
+
+def test_settings_save_failure_warns_and_stays_open(qtbot, config, monkeypatch):
+    # rc1-fix-1: ошибка записи конфига в настройках — предупреждение, диалог не закрывается.
+    from PySide6.QtWidgets import QDialog
+
+    dialog = SettingsDialog(config)
+    qtbot.addWidget(dialog)
+
+    def failing_save():
+        config.last_save_error = "disk full"
+        return False
+
+    monkeypatch.setattr(config, "save_config", failing_save)
+    warnings = []
+
+    class _FakeMessageBox:
+        @staticmethod
+        def warning(*args, **kwargs):
+            warnings.append(args)
+
+    monkeypatch.setattr(settings_module, "QMessageBox", _FakeMessageBox)
+    try:
+        dialog.save_and_apply()
+        assert warnings and "disk full" in warnings[0][2]
+        assert dialog.result() != int(QDialog.DialogCode.Accepted)
+    finally:
+        config.last_save_error = None

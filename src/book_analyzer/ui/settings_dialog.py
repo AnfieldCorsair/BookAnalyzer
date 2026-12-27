@@ -323,5 +323,14 @@ class SettingsDialog(QDialog):
                 "reader_shortcuts": self._collected_shortcuts(),
             }
         )
+        error = getattr(self._config, "last_save_error", None)
+        if error:
+            QMessageBox.warning(
+                self,
+                "Настройки не сохранены",
+                f"Не удалось записать конфиг:\n{error}\n\n"
+                "Диалог остался открыт — можно попробовать ещё раз.",
+            )
+            return
         apply_interface_font(self.interface_font_size_spin.value() or None)
         self.accept()

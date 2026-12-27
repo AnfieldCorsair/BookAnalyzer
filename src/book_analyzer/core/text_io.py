@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass
@@ -389,7 +390,7 @@ def write_book_text(path: str | Path, text: str) -> None:
     смены байтов файла (и, значит, ``book_id``: это честно подсвечено диалогом).
     """
     target = Path(path)
-    tmp_path = target.with_name(target.name + ".tmp")
+    tmp_path = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         tmp_path.write_text(text, encoding="utf-8")
         tmp_path.replace(target)

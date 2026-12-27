@@ -3,7 +3,8 @@
 """Настройки приложения (JSON) — порт ConfigManager из legacy.
 
 Поведение повторяет оригинал: файл создаётся при первом запуске,
-битый JSON молча игнорируется, отсутствующая тема откатывается к Dark.
+отсутствующая тема откатывается к Dark; битый JSON — дефолты с сохранением
+оригинала в ``.bak`` перед перезаписью, запись атомарна (tmp+replace).
 Без явного пути конфиг лежит в платформенной папке приложения
 (`default_config_path`); старый `./config.json` однократно мигрирует туда
 (`resolve_config_path`), чтобы закладки пользователей legacy не потерялись.
@@ -12,12 +13,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG: dict[str, Any] = {
     # Разделители глав — список слов (напр. ["глава", "часть"]); legacy-строка
@@ -128,6 +133,8 @@ class ConfigManager:
     """JSON-конфиг с дефолтами; без ``path`` — платформенный путь с миграцией legacy."""
 
     def __init__(self, path: str | Path | None = None) -> None:
+        self.last_save_error: str | None = None
+        self._needs_backup = False
         self.path = resolve_config_path(path)
         # Глубокая копия дефолтов: вложенный dict bookmarks нельзя шарить.
         self.config: dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -164,29 +171,72 @@ class ConfigManager:
         return self.path.parent / "reading_log.json"
 
     def load_config(self) -> None:
-        if self.path.exists():
-            try:
-                with self.path.open("r", encoding="utf-8") as fh:
-                    loaded = json.load(fh)
-                if isinstance(loaded, dict):
-                    self.config.update(loaded)
-                    if "keywords" not in loaded and "keyword" in loaded:
-                        # Апгрейд старого конфига: файла со списком ещё нет,
-                        # дефолтный ["глава"] не должен затенять legacy-строку
-                        # keyword — get_keywords() разберёт её на лету.
-                        self.config.pop("keywords", None)
-            except Exception:  # noqa: BLE001, S110 -- как в legacy: битый конфиг не должен ронять приложение
-                pass
-        else:
+        if not self.path.exists():
             self.save_config()
+            return
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+        except Exception as exc:  # noqa: BLE001 -- битый конфиг не должен ронять приложение
+            # Не молчим и не затираем оригинал: со следующей записи он
+            # уедет в config.json.bak (как у JSON-сторов).
+            logger.warning(
+                "Конфиг %s битый (%s) — начинаем с дефолтов, оригинал сохранится в .bak",
+                self.path,
+                exc,
+            )
+            self._needs_backup = True
+            return
+        if isinstance(loaded, dict):
+            self.config.update(loaded)
+            if "keywords" not in loaded and "keyword" in loaded:
+                # Апгрейд старого конфига: файла со списком ещё нет,
+                # дефолтный ["глава"] не должен затенять legacy-строку
+                # keyword — get_keywords() разберёт её на лету.
+                self.config.pop("keywords", None)
+        else:
+            logger.warning(
+                "Конфиг %s не является объектом JSON — начинаем с дефолтов, "
+                "оригинал сохранится в .bak",
+                self.path,
+            )
+            self._needs_backup = True
 
-    def save_config(self) -> None:
+    def _backup_before_overwrite(self) -> None:
+        """Один раз перед перезаписью битого конфига — ``config.json.bak`` рядом."""
+        if not self._needs_backup or not self.path.is_file():
+            return
+        backup = self.path.with_name(self.path.name + ".bak")
+        try:
+            shutil.copyfile(self.path, backup)
+        except OSError as exc:
+            logger.warning("Не удалось сделать бэкап %s: %s", self.path, exc)
+            return  # флаг не сбрасываем: попробуем при следующем save
+        logger.info("Бэкап исходного конфига: %s", backup)
+        self._needs_backup = False
+
+    def save_config(self) -> bool:
+        """Атомарная запись как у сторов: tmp (с pid) + ``replace``.
+
+        ``False`` + ``last_save_error`` при отказе — вызывающий (главное окно
+        при выходе, диалог настроек, закладки) показывает это пользователю,
+        а не глотает молча, как раньше прямой ``open("w")``.
+        """
+        self.last_save_error = None
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("w", encoding="utf-8") as fh:
+            self._backup_before_overwrite()
+            with tmp_path.open("w", encoding="utf-8") as fh:
                 json.dump(self.config, fh, indent=4, ensure_ascii=False)
-        except Exception:  # noqa: BLE001, S110 -- как в legacy: ошибка записи не должна ронять приложение
-            pass
+            tmp_path.replace(self.path)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- приложение не роняем, но сообщаем
+            self.last_save_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Не удалось сохранить конфиг в %s: %s", self.path, exc)
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            return False
 
     def get_colors(self) -> dict[str, str]:
         # Битый/legacy-тип темы (список, число): .get с нехешируемым ключом

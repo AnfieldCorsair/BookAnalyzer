@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -176,7 +177,7 @@ def write_backup_zip(
         "covers": len(clean_covers),
         "sessions": len(sessions),
     }
-    tmp_path = target.with_name(target.name + ".tmp")
+    tmp_path = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as archive:
