@@ -29,7 +29,6 @@ def setup_logging(log_dir: str | Path) -> Path:
     log_path = directory / "bookanalyzer.log"
     if _LOGGING_CONFIGURED:
         return log_path
-    _LOGGING_CONFIGURED = True
     try:
         directory.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
@@ -43,6 +42,7 @@ def setup_logging(log_dir: str | Path) -> Path:
         root = logging.getLogger()
         root.addHandler(handler)
         root.setLevel(logging.INFO)
+        _LOGGING_CONFIGURED = True  # latch после успеха: при падении mkdir повтор возможен (R-5)
     except OSError as exc:  # папка конфига недоступна — приложение работает и без лога
         logger.warning("Не удалось настроить файловый журнал: %s", exc)
     return log_path
@@ -76,7 +76,7 @@ def _install_excepthook() -> None:
 
 
 from book_analyzer import __version__
-from book_analyzer.config import ConfigManager
+from book_analyzer.config import ConfigManager, resolve_config_path
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.main_window import MainWindow
 
@@ -93,8 +93,11 @@ def create_app(
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("BookAnalyzer")
     app.setOrganizationName("AnfieldCorsair")
+    # Журнал настраиваем ДО загрузки конфига: его предупреждение «битый
+    # конфиг» — первое и самое важное, в оконном exe без лога оно теряется.
+    log_dir = Path(config_path).parent if config_path is not None else resolve_config_path().parent
+    setup_logging(log_dir)
     config = ConfigManager(config_path)
-    setup_logging(config.path.parent)
     # Встроенные + пользовательские шрифты — после создания QApplication.
     ensure_fonts_registered(config)
     window = MainWindow(config)
