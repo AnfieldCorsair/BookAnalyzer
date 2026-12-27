@@ -154,3 +154,21 @@ def test_copy_selection_to_clipboard(qtbot, loaded_window):
 
     reader._copy_selection_to_clipboard()
     assert QGuiApplication.clipboard().text() == "Химик"
+
+
+def test_save_bookmark_reports_config_error(loaded_window, monkeypatch):
+    # rc1-fix-1: отказ записи закладки виден пользователю, а не глотается.
+    reader = loaded_window.open_reader()
+    assert reader is not None
+    config = loaded_window._config
+
+    def failing_save():
+        config.last_save_error = "disk full"
+        return False
+
+    monkeypatch.setattr(config, "save_config", failing_save)
+    try:
+        assert reader.save_bookmark() is True
+        assert "Закладка не сохранена" in loaded_window.statusBar().currentMessage()
+    finally:
+        config.last_save_error = None  # иначе closeEvent окна спросит при teardown

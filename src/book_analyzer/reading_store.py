@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -158,7 +159,7 @@ class ReadingStore:
         """Записать стор; ``False`` + ``last_save_error`` при неудаче."""
         self._compact()
         self.last_save_error = None
-        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._backup_before_overwrite()

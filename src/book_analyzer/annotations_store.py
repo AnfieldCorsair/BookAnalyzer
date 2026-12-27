@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -213,7 +214,7 @@ class AnnotationStore:
     def save(self) -> bool:
         """Записать стор; ``False`` + ``last_save_error`` при неудаче."""
         self.last_save_error = None
-        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._backup_before_overwrite()
@@ -264,7 +265,7 @@ class AnnotationStore:
         """Стек отмен — на диск (временный файл + replace); ошибки только в лог."""
         if self.journal_path is None:
             return
-        tmp_path = self.journal_path.with_name(self.journal_path.name + ".tmp")
+        tmp_path = self.journal_path.with_name(f"{self.journal_path.name}.{os.getpid()}.tmp")
         try:
             self.journal_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {"version": UNDO_JOURNAL_VERSION, "entries": self._undo_stack}

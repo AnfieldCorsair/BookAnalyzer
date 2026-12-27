@@ -1711,6 +1711,23 @@ class MainWindow(QMainWindow):
                 f"Свойства книги «{shown_title}» сохранены", 5000
             )
 
+    def closeEvent(self, event) -> None:
+        """Не выходить молча с несохранённым конфигом (ошибка записи)."""
+        error = getattr(self._config, "last_save_error", None)
+        if error:
+            answer = QMessageBox.question(
+                self,
+                "Настройки не сохранены",
+                f"Не удалось сохранить конфиг:\n{error}\n\n"
+                "Выйти без сохранения этих изменений?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        super().closeEvent(event)
+
     def library_books(self, order: str = "recent") -> list[BookRecord]:
         """Записи библиотеки в порядке сортировки (свежие — первыми)."""
         return self._library.list_books(order)

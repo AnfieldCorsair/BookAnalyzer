@@ -292,3 +292,24 @@ def test_store_collection_rename_merge_delete_many(tmp_path):
     assert store.delete_collection("Фэнтези") == 2
     assert store.collections() == []
     assert all(not r.collection for r in store.list_books())
+
+
+def test_library_save_tmp_name_contains_pid(tmp_path, monkeypatch):
+    # rc1-fix-1: tmp-имя стора с pid — два экземпляра не трут друг другу файл.
+    import book_analyzer.library_store as store_module
+
+    store = LibraryStore(tmp_path / "library.json", tmp_path / "covers")
+    store.upsert(
+        build_record(book_id="x1", path="/b/x.txt", title="X", now="2026-01-01T00:00:00+00:00"), save=False
+    )
+    seen = []
+
+    def flaky_dump(obj, fh, **kwargs):
+        seen.extend(p.name for p in tmp_path.glob("*.424242.tmp"))
+        raise OSError("boom")
+
+    monkeypatch.setattr("os.getpid", lambda: 424242)
+    monkeypatch.setattr(store_module.json, "dump", flaky_dump)
+    assert store.save() is False
+    assert seen == ["library.json.424242.tmp"]
+    assert store.last_save_error

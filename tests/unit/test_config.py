@@ -201,3 +201,62 @@ def test_old_minimal_config_upgrades_with_defaults(tmp_path):
     assert manager.get("font_size") == 20  # пользовательское значение сохранено
     assert manager.get("current_theme") == "Dark"  # новый ключ получил дефолт
     assert manager.get("reading_mode") == "chapters"
+
+
+# --- атомарная запись, бэкап битого конфига, pid в tmp (rc1-fix-1) -----------
+
+
+def test_save_config_is_atomic_and_leaves_no_tmp(tmp_path):
+    path = tmp_path / "config.json"
+    manager = ConfigManager(path)
+    assert manager.save_config() is True
+    assert json.loads(path.read_text(encoding="utf-8"))["font_size"] == 14
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert manager.last_save_error is None
+
+
+def test_corrupt_config_backed_up_before_overwrite(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("{битый json", encoding="utf-8")
+    manager = ConfigManager(path)
+    assert manager.get("font_size") == 14  # дефолты, приложение не упало
+    assert not (tmp_path / "config.json.bak").exists()  # ещё не перезаписывали
+    manager.set("font_size", 20)
+    assert (tmp_path / "config.json.bak").read_text(encoding="utf-8") == "{битый json"
+    assert json.loads(path.read_text(encoding="utf-8"))["font_size"] == 20
+
+
+def test_non_dict_config_backed_up(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("[1, 2, 3]", encoding="utf-8")
+    manager = ConfigManager(path)
+    manager.set("font_size", 18)
+    assert (tmp_path / "config.json.bak").read_text(encoding="utf-8") == "[1, 2, 3]"
+
+
+def test_save_config_failure_is_reported_not_swallowed(tmp_path):
+    blocker = tmp_path / "файл"
+    blocker.write_text("x", encoding="utf-8")
+    manager = ConfigManager(blocker / "config.json")  # init не падает на битом пути
+    assert manager.last_save_error
+    assert manager.save_config() is False
+    assert "Error" in manager.last_save_error
+
+
+def test_failed_save_keeps_original_and_uses_pid_tmp(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    manager = ConfigManager(path)
+    original = path.read_text(encoding="utf-8")
+    seen = []
+
+    def flaky_dump(obj, fh, **kwargs):
+        seen.extend(p.name for p in tmp_path.glob("*.424242.tmp"))
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.getpid", lambda: 424242)
+    monkeypatch.setattr("book_analyzer.config.json.dump", flaky_dump)
+    assert manager.save_config() is False
+    assert seen == ["config.json.424242.tmp"]  # tmp с pid — два процесса не делят имя
+    assert path.read_text(encoding="utf-8") == original  # атомарность: оригинал цел
+    assert manager.last_save_error
+    assert list(tmp_path.glob("*.tmp")) == []  # tmp убран за собой

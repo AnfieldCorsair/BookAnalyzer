@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -165,7 +166,7 @@ class LibraryStore:
     def save(self) -> bool:
         """Записать стор; ``False`` + ``last_save_error`` при неудаче."""
         self.last_save_error = None
-        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        tmp_path = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._backup_before_overwrite()

@@ -4,9 +4,76 @@
 
 from __future__ import annotations
 
+import logging
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+logger = logging.getLogger(__name__)
+
+_LOGGING_CONFIGURED = False
+_EXCEPTHOOK_INSTALLED = False
+
+
+def setup_logging(log_dir: str | Path) -> Path:
+    """Файловый журнал приложения (``bookanalyzer.log`` рядом с конфигом).
+
+    В оконном exe консоли нет — без этого файла предупреждения сторов и
+    трейсы теряются безвозвратно. Ротация 1 МБ × 2; файл создаётся при
+    первой записи (``delay=True``). Идемпотентно в пределах процесса.
+    """
+    global _LOGGING_CONFIGURED
+    directory = Path(log_dir)
+    log_path = directory / "bookanalyzer.log"
+    if _LOGGING_CONFIGURED:
+        return log_path
+    _LOGGING_CONFIGURED = True
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            log_path, maxBytes=1_000_000, backupCount=2,
+            encoding="utf-8", delay=True,
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+        root = logging.getLogger()
+        root.addHandler(handler)
+        root.setLevel(logging.INFO)
+    except OSError as exc:  # папка конфига недоступна — приложение работает и без лога
+        logger.warning("Не удалось настроить файловый журнал: %s", exc)
+    return log_path
+
+
+def _install_excepthook() -> None:
+    """Непойманное исключение: трейс в журнал + диалог пользователю.
+
+    Ставится только из ``main`` (не из ``create_app``): в тестах и smoke
+    модальный диалог вместо падения превратился бы в зависание.
+    """
+    global _EXCEPTHOOK_INSTALLED
+    if _EXCEPTHOOK_INSTALLED:
+        return
+    _EXCEPTHOOK_INSTALLED = True
+    original_hook = sys.excepthook
+
+    def hook(exc_type, exc_value, exc_tb) -> None:
+        logger.exception(
+            "Непойманное исключение", exc_info=(exc_type, exc_value, exc_tb)
+        )
+        if QApplication.instance() is not None:
+            QMessageBox.critical(
+                None,
+                "Ошибка",
+                f"Произошла ошибка:\n{exc_value}\n\n"
+                "Подробности записаны в журнал bookanalyzer.log "
+                "в папке настроек.",
+            )
+        original_hook(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = hook
 
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
@@ -24,6 +91,7 @@ def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]
     app.setApplicationName("BookAnalyzer")
     app.setOrganizationName("AnfieldCorsair")
     config = ConfigManager()
+    setup_logging(config.path.parent)
     # Встроенные + пользовательские шрифты — после создания QApplication.
     ensure_fonts_registered(config)
     window = MainWindow(config)
@@ -36,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"BookAnalyzer {__version__}")
         return 0
 
+    if "--smoke-test" not in args:
+        # В smoke/CI диалог на ошибке превратился бы в зависание процесса.
+        _install_excepthook()
     app, window = create_app(["BookAnalyzer"])
     if "--smoke-test" in args:
         # Проверка собранного приложения без показа окна надолго (для CI/exe).

@@ -3247,6 +3247,9 @@ class ReaderWindow(QWidget):
             self._current_fraction(),
             chapter_id,
         )
+        error = getattr(self._config, "last_save_error", None)
+        if error:
+            self._reader_status(f"Закладка не сохранена: {error}")
         return True
 
     def _bookmark_clicked(self) -> None:

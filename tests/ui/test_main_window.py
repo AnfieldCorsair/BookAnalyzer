@@ -223,3 +223,32 @@ def test_placeholder_cover_cached_and_invalidated_on_edit(main_window, tmp_path,
     updated = main_window._library.get(record.book_id)
     assert updated is not None and updated.display_title == "Новое название"
     assert main_window._placeholder_cover(updated) is not first
+
+
+def test_close_warns_when_config_not_saved(main_window, monkeypatch):
+    # rc1-fix-1: выход с ошибкой записи конфига спрашивает, а не теряет молча.
+    from PySide6.QtGui import QCloseEvent
+
+    import book_analyzer.ui.main_window as main_module
+
+    real_box = main_module.QMessageBox
+    answers = iter([real_box.StandardButton.No, real_box.StandardButton.Yes])
+
+    class _FakeMessageBox:
+        @staticmethod
+        def question(*args, **kwargs):
+            return next(answers)
+    _FakeMessageBox.StandardButton = real_box.StandardButton
+
+    monkeypatch.setattr(main_module, "QMessageBox", _FakeMessageBox)
+    try:
+        main_window._config.last_save_error = "disk full"
+        declined = QCloseEvent()
+        main_window.closeEvent(declined)
+        assert not declined.isAccepted()  # «Нет» — окно остаётся
+
+        accepted = QCloseEvent()
+        main_window.closeEvent(accepted)
+        assert accepted.isAccepted()  # осознанный выход без сохранения
+    finally:
+        main_window._config.last_save_error = None
