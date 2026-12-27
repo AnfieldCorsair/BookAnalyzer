@@ -103,6 +103,7 @@ class _FolderImportWorker(QObject):
 
     progress = Signal(int, int, str)
     finished = Signal(object)
+    failed = Signal(str)  # непойманное исключение импорта: диалог вместо зависания (P1-7)
 
     def __init__(self, owner, folder, collection, nested) -> None:
         super().__init__()
@@ -116,16 +117,21 @@ class _FolderImportWorker(QObject):
         self._cancelled.set()
 
     def run(self) -> None:
-        summary = self._owner.import_books_from_folder(
-            self._folder,
-            collection=self._collection,
-            nested=self._nested,
-            progress=lambda done, total, path: self.progress.emit(
-                done, total, str(path)
-            ),
-            cancel_requested=self._cancelled.is_set,
-            refresh_ui=False,
-        )
+        try:
+            summary = self._owner.import_books_from_folder(
+                self._folder,
+                collection=self._collection,
+                nested=self._nested,
+                progress=lambda done, total, path: self.progress.emit(
+                    done, total, str(path)
+                ),
+                cancel_requested=self._cancelled.is_set,
+                refresh_ui=False,
+            )
+        except Exception as exc:  # P1-7: иначе поток молча умирает с открытым диалогом
+            logger.exception("Импорт папки упал в воркере")
+            self.failed.emit(str(exc))
+            return
         self.finished.emit(summary)
 
 
@@ -1118,6 +1124,7 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)  # при падении поток обязан завершиться
         if autostart:
             thread.start()
         return thread, worker
@@ -1198,8 +1205,21 @@ class MainWindow(QMainWindow):
                     lines.append(f"• {Path(path).name}: {error}")
             QMessageBox.information(self, "Импорт папки", "\n".join(lines))
 
+        def _on_failed(message: str) -> None:
+            progress.close()
+            thread.quit()
+            thread.wait()
+            self._refresh_recent_books()
+            QMessageBox.critical(
+                self,
+                "Импорт папки",
+                f"Не удалось импортировать папку:\n{message}\n\n"
+                "Подробности — в журнале bookanalyzer.log.",
+            )
+
         worker.progress.connect(_on_progress)
         worker.finished.connect(_on_finished)
+        worker.failed.connect(_on_failed)
         progress.show()
 
     # --- резервная копия библиотеки (ZIP) -----------------------------------

@@ -189,3 +189,36 @@ def test_detect_utf16_needs_margin_over_utf8():
     # славянской прозы у UTF-16 не набирается — запаса нет, остаётся UTF-8.
     english = "Hello world. This is a story about a river and a house by the water."
     assert detect_encoding(english.encode("utf-16-le")) == "utf-8"
+
+
+def test_detect_bom_large_files_use_prefix_scoring():
+    # rc1-fix-4 (perf #6): BOM-путь декодирует только префикс — результат
+    # на файле больше префикса (_ENCODING_SAMPLE_SIZE*4) тот же.
+    from book_analyzer.core import detect_encoding_detailed
+
+    prose = (
+        "Глава 1\nМама мыла раму, и сигнал пришёл в порт вовремя. "
+        "Он сказал, что это было давно.\n" * 3000
+    )
+    for encoding, raw in [
+        ("utf-16", prose.encode("utf-16")),
+        ("utf-8-sig", b"\xef\xbb\xbf" + prose.encode("utf-8")),
+    ]:
+        detection = detect_encoding_detailed(raw)
+        assert detection.encoding == encoding
+        assert detection.language == "ru"
+        assert detection.confidence == 1.0
+        assert detection.best_score > 1000
+
+
+def test_detect_utf8_validity_checked_on_sample():
+    # rc1-fix-4 (perf #6): строгая валидация UTF-8 — по образцу, а не всего
+    # файла; битый хвост при верном начале не уводит детект в legacy.
+    from book_analyzer.core import detect_encoding
+
+    prose = (
+        "Глава 1\nМама мыла раму, и сигнал пришёл в порт вовремя. "
+        "Он сказал, что это было давно, а она ответила, что время ещё есть.\n" * 200
+    )
+    raw = prose.encode("utf-8") + b"\xff\xfe\x98" + "битый хвост".encode()
+    assert detect_encoding(raw) == "utf-8"

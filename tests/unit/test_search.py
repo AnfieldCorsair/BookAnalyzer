@@ -527,12 +527,20 @@ def test_stream_search_cp1251_and_exact_count(tmp_path):
 
 
 def test_search_folder_stream_events_and_cancel(tmp_path):
-    from book_analyzer.core import FolderFileResult, FolderSearchResult, search_folder_stream
+    from book_analyzer.core import (
+        FolderFileResult,
+        FolderSearchResult,
+        FolderSearchStarted,
+        search_folder_stream,
+    )
 
     for index in range(4):
         (tmp_path / f"f{index}.txt").write_text("сигнал\n", encoding="utf-8")
 
     events = list(search_folder_stream(tmp_path, "сигнал"))
+    # Первое событие — размер списка файлов (perf #13): UI не обходит папку сам.
+    assert isinstance(events[0], FolderSearchStarted)
+    assert events[0].total_files == 4
     file_events = [e for e in events if isinstance(e, FolderFileResult)]
     final = events[-1]
     assert isinstance(final, FolderSearchResult)

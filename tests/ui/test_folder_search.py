@@ -179,3 +179,38 @@ def test_folder_search_file_limit_spin_persists(qtbot, main_window, config):
     assert config.get("folder_search_file_limit_mb") == 7
     window2 = main_window.open_folder_search()
     assert window2.file_limit_spin.value() == 7
+
+
+def test_search_worker_failure_emits_failed_not_hang(qtbot, tmp_path, monkeypatch):
+    # rc1-fix-4 (P1-7): исключение движка в воркере — сигнал failed,
+    # поток завершается, окно показывает ошибку вместо вечного «Отмена…».
+    import book_analyzer.ui.folder_search_window as search_module
+    from book_analyzer.ui.folder_search_window import _FolderSearchWorker
+
+    def exploding_stream(**kwargs):
+        raise RuntimeError("движок упал")
+
+    monkeypatch.setattr(search_module, "search_folder_stream", exploding_stream)
+    worker = _FolderSearchWorker({"folder": str(tmp_path), "query": "сигнал"})
+    with qtbot.waitSignal(worker.failed, timeout=5000) as blocker:
+        worker.start()
+    assert "движок упал" in blocker.args[0]
+    assert worker.wait(5000)
+
+
+def test_folder_search_window_shows_worker_failure(qtbot, main_window, tmp_path, monkeypatch):
+    import book_analyzer.ui.folder_search_window as search_module
+
+    def exploding_stream(**kwargs):
+        raise RuntimeError("движок упал")
+
+    monkeypatch.setattr(search_module, "search_folder_stream", exploding_stream)
+    _folder(tmp_path)
+    window = main_window.open_folder_search()
+    window.set_folder(tmp_path)
+    window.query_edit.setText("сигнал")
+    assert window.run_search() is True
+    qtbot.waitUntil(
+        lambda: "Ошибка поиска" in window.summary_label.text(), timeout=5000
+    )
+    assert window.run_button.isEnabled()

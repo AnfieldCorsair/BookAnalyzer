@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import os
-import re
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -166,7 +166,17 @@ _LANGUAGE_DISTINCTIVE: dict[str, str] = {
 }
 _LEGACY_ENCODINGS = ("cp1251", "koi8-r", "cp866")
 _ENCODING_SAMPLE_SIZE = 32_768
-_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+# Карта слово -> языки для подсчёта частотных слов (perf #6): ``str.count``
+# вызывается один раз на УНИКАЛЬНОЕ слово (176), а не на каждую языковую
+# пару (263 вхождения в списках) — слова, общие у языков (напр. « глава »),
+# раньше считались по разу для каждого языка.
+_WORD_LANGUAGES: dict[str, tuple[str, ...]] = {}
+for _language, _words in _LANGUAGE_COMMON_WORDS.items():
+    for _word in _words:
+        _WORD_LANGUAGES[_word] = _WORD_LANGUAGES.get(_word, ()) + (_language,)
+# Таблица для подсчёта кириллицы через translate (C-проход без списка
+# совпадений regex): кириллица удаляется, разница длин — её число.
+_CYRILLIC_REMOVE_TABLE = {code: None for code in range(0x0400, 0x0500)}
 # Порог уверенности детектора: ниже — явный fallback (utf-8 при строгой
 # валидности, иначе cp1251), а не «кто набрал хоть что-то». Единица счёта —
 # частотное слово (=10 очков), порог ~3 слова прозы на образец.
@@ -192,37 +202,32 @@ class EncodingDetection:
     runner_up_score: int = 0
 
 
-def _encoding_score(
-    language: str, lowered: str, letters: int, cyrillic: int
-) -> int:
-    """Очки правдоподобности прозы языка по предвычисленным метрикам текста.
-
-    Частотные слова ×10 + бонус за долю кириллицы + характерные буквы.
-    Метрики считаются один раз на кандидата-декодирование в
-    ``_best_language_score`` (раньше полный проход по образцу повторнялся
-    на каждый из пяти языков — 30 проходов на файл вместо шести).
-    """
-    score = 10 * sum(
-        lowered.count(word) for word in _LANGUAGE_COMMON_WORDS[language]
-    )
-    if letters and cyrillic / letters > 0.5:
-        score += 5
-    # Бонус характерных букв ограничен: это тай-брейк между языками, а не
-    # доминанта — иначе модзибаке (UTF-8, прочитанный как CP1251) набирал
-    # бы очки за «ъ» из байтов продолжения больше, чем верный текст.
-    # Пробелы по краям ``lowered`` на подсчёт букв не влияют.
-    score += min(10, sum(lowered.count(ch) for ch in _LANGUAGE_DISTINCTIVE[language]))
-    return score
-
-
 def _best_language_score(text: str) -> tuple[int, str]:
-    """Лучший (счёт, язык) по всем языковым образцам декодированного текста."""
+    """Лучший (счёт, язык) по всем языковым образцам декодированного текста.
+
+    Частотные слова ×10 + бонус за долю кириллицы + характерные буквы
+    (бонус букв ограничен: это тай-брейк между языками, а не доминанта —
+    иначе модзибаке, UTF-8, прочитанный как CP1251, набирал бы очки за «ъ»
+    из байтов продолжения больше, чем верный текст).
+
+    Метрики считаются один раз на кандидата (perf #6): частотные слова —
+    ``str.count`` по уникальному словарю из 176 слов вместо 263 пар
+    (слово→язык), кириллица — через ``translate``. Значения счёта при этом
+    бит-в-бит прежние (проверено на корпусе всех кодировок — см. тесты).
+    """
     lowered = f" {text.lower()} "
     letters = sum(map(str.isalpha, text))
-    cyrillic = len(_CYRILLIC_RE.findall(text))
+    cyrillic = len(text) - len(text.translate(_CYRILLIC_REMOVE_TABLE))
+    word_counts = {word: lowered.count(word) for word in _WORD_LANGUAGES}
+    cyrillic_bonus = 5 if letters and cyrillic / letters > 0.5 else 0
     best_score, best_lang = -1, "ru"
-    for language in _LANGUAGE_COMMON_WORDS:
-        score = _encoding_score(language, lowered, letters, cyrillic)
+    for language, words in _LANGUAGE_COMMON_WORDS.items():
+        score = 10 * sum(word_counts[word] for word in words)
+        score += cyrillic_bonus
+        score += min(
+            10,
+            sum(lowered.count(ch) for ch in _LANGUAGE_DISTINCTIVE[language]),
+        )
         if score > best_score:
             best_score, best_lang = score, language
     return best_score, best_lang
@@ -249,15 +254,26 @@ def detect_encoding_detailed(data: bytes) -> EncodingDetection:
     sample = data[:_ENCODING_SAMPLE_SIZE]  # короткая книга — целиком
     even_sample = sample[: len(sample) // 2 * 2]
     if bom_encoding is not None:
-        text = data.decode(bom_encoding, errors="replace")
-        # Скоринг — по образцу: полный текст 20-МБ книги ради языка не нужен
-        # (у BOM-пути confidence и так выставлен в 1.0).
+        # Декодируем только префикс, достаточный для образца символов:
+        # полный текст ради языка не нужен (perf #6), а скоринг по первым
+        # 32K символам от этого не отличается (декодирование префикса —
+        # префикс полного декодирования). 128 КБ гарантируют ≥32K символов
+        # у любой из BOM-кодировок (худший случай — 4 байта/символ).
+        unit = {"utf-8-sig": 1, "utf-16": 2, "utf-32": 4}[bom_encoding]
+        prefix_len = min(len(data), _ENCODING_SAMPLE_SIZE * 4)
+        prefix_len -= prefix_len % unit
+        text = data[:prefix_len].decode(bom_encoding, errors="replace")
         score, language = _best_language_score(text[:_ENCODING_SAMPLE_SIZE])
         return EncodingDetection(bom_encoding, language, 1.0, score, 0)
 
+    # Валидность UTF-8 проверяем по образцу инкрементным декодером
+    # (perf #6): полный строгий проход по файлу в десятки МБ ради флага
+    # не нужен — скоринг всё равно по образцу, а хвост с битыми байтами
+    # финальное декодирование заменит на �. Неполная trailing-последовательность
+    # на границе образца буферизуется декодером и валидности не мешает.
     utf8_valid = True
     try:
-        data.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(sample)
     except UnicodeDecodeError:
         utf8_valid = False
     candidates: list[str] = (["utf-8"] if utf8_valid else []) + list(

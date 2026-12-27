@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -36,10 +37,12 @@ from book_analyzer.core import (
     MAX_FOLDER_FILE_SIZE,
     FolderFileResult,
     FolderSearchResult,
+    FolderSearchStarted,
     SearchHit,
-    iter_searchable_files,
     search_folder_stream,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _FolderSearchWorker(QThread):
@@ -50,6 +53,8 @@ class _FolderSearchWorker(QThread):
     """
 
     file_done = Signal(object)  # FolderFileResult
+    total_found = Signal(int)  # всего файлов (первое событие потока, perf #13)
+    failed = Signal(str)  # непойманное исключение движка: видимая ошибка вместо зависания
     finished_result = Signal(object)  # FolderSearchResult
 
     def __init__(self, search_params: dict, parent: QWidget | None = None) -> None:
@@ -65,6 +70,8 @@ class _FolderSearchWorker(QThread):
             ):
                 if isinstance(event, FolderSearchResult):
                     result = event
+                elif isinstance(event, FolderSearchStarted):
+                    self.total_found.emit(event.total_files)
                 else:
                     self.file_done.emit(event)
         except ValueError:
@@ -72,6 +79,10 @@ class _FolderSearchWorker(QThread):
             result = FolderSearchResult(
                 hits=(), total_matches=0, files_searched=0, cancelled=True
             )
+        except Exception as exc:  # P1-7: поток не должен умирать молча
+            logger.exception("Поиск по папке упал в воркере")
+            self.failed.emit(str(exc))
+            return
         if result is None:
             result = FolderSearchResult(
                 hits=(), total_matches=0, files_searched=0, cancelled=True
@@ -253,15 +264,13 @@ class FolderSearchWindow(QWidget):
             1 << 62 if limit_mb == 0 else limit_mb * 1024 * 1024
         )
         recursive = self.recursive_box.isChecked()
-        self._files_total = len(
-            iter_searchable_files(folder, recursive=recursive)
-        )
+        # Знаменатель прогресса сообщает воркер первым событием потока
+        # (perf #13): UI больше не обходит папку сам, а ядро — второй раз.
+        self._files_total = 0
         self._files_seen = 0
         self._matches_so_far = 0
         self._errors_so_far = []
-        self.summary_label.setText(
-            f"Поиск… прочитано файлов: 0/{self._files_total}"
-        )
+        self.summary_label.setText("Поиск…")
         self.run_button.setEnabled(False)
         self.cancel_button.setVisible(True)
         worker = _FolderSearchWorker(
@@ -276,6 +285,8 @@ class FolderSearchWindow(QWidget):
             self,
         )
         worker.file_done.connect(self._on_file_done)
+        worker.total_found.connect(self._on_total_found)
+        worker.failed.connect(self._on_search_failed)
         worker.finished_result.connect(self._on_search_finished)
         worker.finished.connect(worker.deleteLater)
         self._worker = worker
@@ -313,6 +324,34 @@ class FolderSearchWindow(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, (hit.file_path, hit.offset))
             self.results_list.addItem(item)
 
+    def _progress_text(self) -> str:
+        if self._files_total:
+            return f"{self._files_seen}/{self._files_total}"
+        return f"{self._files_seen}/…"
+
+    def _on_total_found(self, total: int) -> None:
+        """Воркер сообщил размер списка файлов — знаменатель прогресса."""
+        self._files_total = total
+        if self._matches_so_far or self._files_seen:
+            self.summary_label.setText(
+                f"Найдено совпадений: {self._matches_so_far} "
+                f"· прочитано файлов: {self._progress_text()}"
+            )
+        else:
+            self.summary_label.setText(
+                f"Поиск… прочитано файлов: {self._progress_text()}"
+            )
+
+    def _on_search_failed(self, message: str) -> None:
+        """Движок упал в воркере: сброс состояния и видимая ошибка (P1-7)."""
+        self._worker = None
+        self.run_button.setEnabled(True)
+        self.cancel_button.setVisible(False)
+        self.cancel_button.setEnabled(True)
+        self.summary_label.setText(f"Ошибка поиска: {message}")
+        self.errors_edit.setPlainText(f"Поиск прерван: {message}")
+        self.set_errors_visible(True)
+
     def _on_file_done(self, event: FolderFileResult) -> None:
         """Частичный результат одного файла: дописать блок и обновить прогресс."""
         self._files_seen += 1
@@ -323,7 +362,7 @@ class FolderSearchWindow(QWidget):
             self._append_file_block(event.file_path, event.hits, event.count)
         self.summary_label.setText(
             f"Найдено совпадений: {self._matches_so_far} "
-            f"· прочитано файлов: {self._files_seen}/{self._files_total}"
+            f"· прочитано файлов: {self._progress_text()}"
         )
 
     def _on_search_finished(self, result: FolderSearchResult) -> None:
