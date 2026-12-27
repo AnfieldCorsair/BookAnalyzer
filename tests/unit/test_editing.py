@@ -15,13 +15,9 @@ from book_analyzer.core import (
 
 def test_normalize_quotes_basic_and_nested():
     assert normalize_quotes('"привет"') == "«привет»"
+    assert normalize_quotes('"внешние "внутренние" снова"') == "«внешние „внутренние“ снова»"
     assert (
-        normalize_quotes('"внешние "внутренние" снова"')
-        == "«внешние „внутренние“ снова»"
-    )
-    assert (
-        normalize_quotes('Он сказал: "Иди сюда", — и вышел.')
-        == "Он сказал: «Иди сюда», — и вышел."
+        normalize_quotes('Он сказал: "Иди сюда", — и вышел.') == "Он сказал: «Иди сюда», — и вышел."
     )
 
 

@@ -165,9 +165,7 @@ class _AnalyticsWorker(QThread):
         self._job = ("bundle", text, chapters)
         self.start()
 
-    def start_heroes(
-        self, chapters: list[Chapter], names: list[str], mode: str
-    ) -> None:
+    def start_heroes(self, chapters: list[Chapter], names: list[str], mode: str) -> None:
         self._job = ("heroes", chapters, names, mode)
         self.start()
 
@@ -187,9 +185,7 @@ class _AnalyticsWorker(QThread):
                 sentences = tuple(longest_sentences(chapters))
                 if self.isInterruptionRequested():
                     return
-                repetition_scan = find_repetitions(
-                    chapters, limit=ANALYTICS_ROW_LIMIT
-                )
+                repetition_scan = find_repetitions(chapters, limit=ANALYTICS_ROW_LIMIT)
                 if self.isInterruptionRequested():
                     return
                 issue_scan = proofread(text, limit=ANALYTICS_ROW_LIMIT)
@@ -227,7 +223,9 @@ class AnalyticsWindow(QWidget):
     """Страница «Лаборатории текста» по уже загруженному тексту книги."""
 
     back_requested = Signal()
-    word_activated = Signal(str, bool)  # слово из топа частот -> поиск в читалке (слово, точная форма)
+    word_activated = Signal(
+        str, bool
+    )  # слово из топа частот -> поиск в читалке (слово, точная форма)
     analysis_ready = Signal()  # фоновый bundle применён ко всем вкладкам
     heroes_ready = Signal()  # таблица «Герои» пересчитана фоновым воркером
 
@@ -423,9 +421,7 @@ class AnalyticsWindow(QWidget):
         self.proofread_note = QLabel("")
         self.proofread_note.setObjectName("proofreadNote")
         proofread_layout.addWidget(self.proofread_note)
-        self.proofread_table = _read_only_table(
-            "proofreadTable", ["Ошибка", "Строка", "Контекст"]
-        )
+        self.proofread_table = _read_only_table("proofreadTable", ["Ошибка", "Строка", "Контекст"])
         proofread_layout.addWidget(self.proofread_table)
         self.tabs.addTab(proofread_tab, "Корректор")
 
@@ -479,9 +475,7 @@ class AnalyticsWindow(QWidget):
             self.cancel_button.setText("Отменить")
             self.cancel_button.setVisible(True)
         elif self._bundle_state == "failed":
-            self.status_label.setText(
-                f"Не удалось посчитать аналитику: {self._bundle_error}"
-            )
+            self.status_label.setText(f"Не удалось посчитать аналитику: {self._bundle_error}")
             self.cancel_button.setText("Повторить")
             self.cancel_button.setVisible(True)
         elif self._bundle_state == "cancelled":
@@ -533,9 +527,7 @@ class AnalyticsWindow(QWidget):
                 [str(sentence.word_count), sentence.chapter_title, sentence.preview],
             )
             row = self.sentences_table.rowCount() - 1
-            self.sentences_table.item(row, 0).setData(
-                Qt.ItemDataRole.UserRole, sentence.text
-            )
+            self.sentences_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, sentence.text)
         self.sentences_table.resizeColumnsToContents()
 
     def _apply_repetitions(self, bundle: _AnalyticsBundle) -> None:
@@ -553,17 +545,13 @@ class AnalyticsWindow(QWidget):
                 [issue.kind, str(issue.line_number), issue.context],
             )
         self.proofread_table.resizeColumnsToContents()
-        self.proofread_note.setText(
-            _truncation_note(len(bundle.issues), bundle.issues_total)
-        )
+        self.proofread_note.setText(_truncation_note(len(bundle.issues), bundle.issues_total))
 
     # --- Действия ------------------------------------------------------------
 
     def _on_word_clicked(self, item) -> None:
         if item is not None:
-            self.word_activated.emit(
-                item.text(), self.exact_word_box.isChecked()
-            )
+            self.word_activated.emit(item.text(), self.exact_word_box.isChecked())
 
     def _on_sentence_selected(self) -> None:
         rows = self.sentences_table.selectionModel().selectedRows()
@@ -579,12 +567,8 @@ class AnalyticsWindow(QWidget):
         self.heroes_morpho_box.setEnabled(self.heroes_exact_box.isChecked())
 
     def _on_heroes_mode_toggled(self, *_args: object) -> None:
-        self._config.set(
-            "analytics_heroes_exact", self.heroes_exact_box.isChecked()
-        )
-        self._config.set(
-            "analytics_heroes_morphology", self.heroes_morpho_box.isChecked()
-        )
+        self._config.set("analytics_heroes_exact", self.heroes_exact_box.isChecked())
+        self._config.set("analytics_heroes_morphology", self.heroes_morpho_box.isChecked())
         self._sync_heroes_morpho_enabled()
         if self.heroes_table.columnCount() > 1:
             self.run_heroes_analysis()
@@ -592,9 +576,7 @@ class AnalyticsWindow(QWidget):
     def _set_heroes_controls_enabled(self, enabled: bool) -> None:
         self.heroes_edit.setEnabled(enabled)
         self.heroes_exact_box.setEnabled(enabled)
-        self.heroes_morpho_box.setEnabled(
-            enabled and self.heroes_exact_box.isChecked()
-        )
+        self.heroes_morpho_box.setEnabled(enabled and self.heroes_exact_box.isChecked())
         self.heroes_run_button.setEnabled(enabled)
 
     def run_heroes_analysis(self) -> None:

@@ -181,9 +181,7 @@ def write_backup_zip(
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(
-                MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False)
-            )
+            archive.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False))
             archive.writestr(
                 LIBRARY_NAME,
                 json.dumps(
@@ -217,9 +215,7 @@ def write_backup_zip(
             if config_meta is not None:
                 archive.writestr(
                     CONFIG_META_NAME,
-                    json.dumps(
-                        dict(config_meta), indent=2, ensure_ascii=False
-                    ),
+                    json.dumps(dict(config_meta), indent=2, ensure_ascii=False),
                 )
             for name, data in clean_covers.items():
                 archive.writestr(COVERS_PREFIX + name, data)
@@ -253,9 +249,7 @@ def read_backup_zip(path: str | Path) -> BackupData:
         _check_json_total(archive, names)
         manifest = _read_manifest(archive, names)
         books, skipped_books = _read_books(archive, names)
-        annotations, skipped_annotations = _read_annotations(
-            archive, names
-        )
+        annotations, skipped_annotations = _read_annotations(archive, names)
         sessions, skipped_sessions = _read_sessions(archive, names)
         config_meta = _read_config_meta(archive, names)
         covers, skipped_covers = _read_covers(archive)
@@ -298,9 +292,7 @@ def _check_json_total(archive: zipfile.ZipFile, names: list[str]) -> None:
                 )
 
 
-def _manifest_count_warnings(
-    manifest: dict[str, Any], actual: dict[str, int]
-) -> list[str]:
+def _manifest_count_warnings(manifest: dict[str, Any], actual: dict[str, int]) -> list[str]:
     """Расхождения счётчиков манифеста с фактическим содержимым (#28)."""
     labels = {
         "books": "книг",
@@ -315,8 +307,7 @@ def _manifest_count_warnings(
             continue
         if claimed != count:
             warnings.append(
-                f"Манифест обещает {labels.get(key, key)}: {claimed}, "
-                f"в архиве фактически: {count}"
+                f"Манифест обещает {labels.get(key, key)}: {claimed}, в архиве фактически: {count}"
             )
     return warnings
 
@@ -335,9 +326,7 @@ def _manifest_text(manifest: dict[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _read_entry_json(
-    archive: zipfile.ZipFile, name: str
-) -> Any:
+def _read_entry_json(archive: zipfile.ZipFile, name: str) -> Any:
     """JSON-запись архива; ``BackupError``, если запись битая/нечитаемая."""
     try:
         raw = archive.read(name)
@@ -352,9 +341,7 @@ def _read_entry_json(
 def _read_manifest(archive: zipfile.ZipFile, names: list[str]) -> dict[str, Any]:
     """Проверить манифест: свой формат и поддерживаемая версия — иначе отказ."""
     if MANIFEST_NAME not in names:
-        raise BackupError(
-            "В архиве нет manifest.json — это не резервная копия BookAnalyzer"
-        )
+        raise BackupError("В архиве нет manifest.json — это не резервная копия BookAnalyzer")
     data = _read_entry_json(archive, MANIFEST_NAME)
     if not isinstance(data, dict):
         raise BackupError("manifest.json в архиве повреждён и не читается")
@@ -371,9 +358,7 @@ def _read_manifest(archive: zipfile.ZipFile, names: list[str]) -> dict[str, Any]
     return data
 
 
-def _read_books(
-    archive: zipfile.ZipFile, names: list[str]
-) -> tuple[tuple[BookRecord, ...], int]:
+def _read_books(archive: zipfile.ZipFile, names: list[str]) -> tuple[tuple[BookRecord, ...], int]:
     """Книги из library.json архива; битые записи пропускаем со счётчиком."""
     if LIBRARY_NAME not in names:
         return (), 0
@@ -402,14 +387,10 @@ def _read_annotations(
     if ANNOTATIONS_NAME not in names:
         return (), 0
     payload = _read_entry_json(archive, ANNOTATIONS_NAME)
-    if not isinstance(payload, dict) or not isinstance(
-        payload.get("annotations"), list
-    ):
+    if not isinstance(payload, dict) or not isinstance(payload.get("annotations"), list):
         raise BackupError(f"{ANNOTATIONS_NAME} в архиве повреждён и не читается")
     if len(payload["annotations"]) > MAX_BACKUP_ANNOTATIONS:
-        raise BackupError(
-            f"{ANNOTATIONS_NAME} в архиве: слишком много записей заметок"
-        )
+        raise BackupError(f"{ANNOTATIONS_NAME} в архиве: слишком много записей заметок")
     annotations: list[Annotation] = []
     skipped = 0
     for entry in payload["annotations"]:
@@ -433,9 +414,7 @@ def _read_sessions(
     if not isinstance(payload, dict) or not isinstance(payload.get("sessions"), list):
         raise BackupError(f"{READING_LOG_NAME} в архиве повреждён и не читается")
     if len(payload["sessions"]) > MAX_BACKUP_SESSIONS:
-        raise BackupError(
-            f"{READING_LOG_NAME} в архиве: слишком много записей сессий"
-        )
+        raise BackupError(f"{READING_LOG_NAME} в архиве: слишком много записей сессий")
     sessions: list[ReadingSession] = []
     skipped = 0
     for entry in payload["sessions"]:
@@ -449,9 +428,7 @@ def _read_sessions(
     return tuple(sessions), skipped
 
 
-def _read_config_meta(
-    archive: zipfile.ZipFile, names: list[str]
-) -> dict[str, Any]:
+def _read_config_meta(archive: zipfile.ZipFile, names: list[str]) -> dict[str, Any]:
     """Метаданные конфига из config_meta.json; отсутствие — пустой словарь."""
     if CONFIG_META_NAME not in names:
         return {}
@@ -480,9 +457,7 @@ def _read_covers(
         try:
             data = archive.read(info.filename)
         except (RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
-            raise BackupError(
-                f"Не удалось прочитать обложку {name} в архиве: {exc}"
-            ) from exc
+            raise BackupError(f"Не удалось прочитать обложку {name} в архиве: {exc}") from exc
         if not data or len(data) > MAX_COVER_SIZE:
             skipped += 1
             continue

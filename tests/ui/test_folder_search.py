@@ -10,9 +10,7 @@ from PySide6.QtCore import Qt
 
 
 def _docx_bytes(paragraphs: list[str]) -> bytes:
-    body = "".join(
-        f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs
-    )
+    body = "".join(f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
     xml = (
         '<?xml version="1.0"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -154,9 +152,7 @@ def test_folder_search_cancel_keeps_partial_results(qtbot, main_window, tmp_path
     folder = tmp_path / "many"
     folder.mkdir()
     for index in range(30):
-        (folder / f"f{index:02d}.txt").write_text(
-            "сигнал в файле\n", encoding="utf-8"
-        )
+        (folder / f"f{index:02d}.txt").write_text("сигнал в файле\n", encoding="utf-8")
     window = main_window.open_folder_search()
     window.set_folder(folder)
     window.query_edit.setText("сигнал")
@@ -210,7 +206,5 @@ def test_folder_search_window_shows_worker_failure(qtbot, main_window, tmp_path,
     window.set_folder(tmp_path)
     window.query_edit.setText("сигнал")
     assert window.run_search() is True
-    qtbot.waitUntil(
-        lambda: "Ошибка поиска" in window.summary_label.text(), timeout=5000
-    )
+    qtbot.waitUntil(lambda: "Ошибка поиска" in window.summary_label.text(), timeout=5000)
     assert window.run_button.isEnabled()

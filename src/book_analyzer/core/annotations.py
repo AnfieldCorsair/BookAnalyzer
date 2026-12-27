@@ -140,9 +140,7 @@ def _occurrences(content: str, quote: str) -> list[int]:
     return starts
 
 
-def create_anchor(
-    content: str, quote: str, near: int = 0
-) -> tuple[int, int, str, str] | None:
+def create_anchor(content: str, quote: str, near: int = 0) -> tuple[int, int, str, str] | None:
     """Найти цитату в тексте главы; вернуть (start, end, prefix, suffix).
 
     Из всех вхождений выбирается ближайшее к ``near`` (позиции курсора при
@@ -177,9 +175,7 @@ def _common_suffix_length(left: str, right: str) -> int:
     return index
 
 
-def _context_score(
-    content: str, start: int, end: int, annotation: Annotation
-) -> int:
+def _context_score(content: str, start: int, end: int, annotation: Annotation) -> int:
     """Совпадение сохранённого контекста вокруг кандидата.
 
     Считается посимвольно (общий суффикс префикса + общий префикс
@@ -240,9 +236,7 @@ def find_duplicate(
 
 def sort_annotations(annotations: list[Annotation]) -> list[Annotation]:
     """Порядок для списка/экспорта: по главе, затем по времени создания."""
-    return sorted(
-        annotations, key=lambda a: (a.chapter_index, a.created_at, a.id)
-    )
+    return sorted(annotations, key=lambda a: (a.chapter_index, a.created_at, a.id))
 
 
 def _heading_text(title: str) -> str:
@@ -281,9 +275,7 @@ def export_markdown(
         for annotation in grouped[chapter_index]:
             for quote_line in annotation.quote.splitlines() or [annotation.quote]:
                 lines.append(f"> {quote_line}")
-            color_label = HIGHLIGHT_COLOR_LABELS.get(
-                annotation.color, annotation.color
-            )
+            color_label = HIGHLIGHT_COLOR_LABELS.get(annotation.color, annotation.color)
             lines.append("")
             lines.append(f"*Цвет выделения: {color_label}*")
             if annotation.note.strip():

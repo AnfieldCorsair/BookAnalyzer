@@ -61,9 +61,7 @@ def test_import_rejects_non_font_and_missing(qapp, config, tmp_path):
 def test_settings_font_combo_lists_bundled_and_system(qtbot, config):
     dialog = SettingsDialog(config)
     qtbot.addWidget(dialog)
-    texts = [
-        dialog.font_combo.itemText(i) for i in range(dialog.font_combo.count())
-    ]
+    texts = [dialog.font_combo.itemText(i) for i in range(dialog.font_combo.count())]
     assert "Literata" in texts
     assert "PT Serif" in texts
     assert dialog.font_combo.currentText() == "Literata"  # дефолт конфига

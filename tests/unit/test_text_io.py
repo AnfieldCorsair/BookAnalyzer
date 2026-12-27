@@ -72,7 +72,7 @@ def test_book_id_for_path_chunked_matches_bytes(tmp_path):
 
     from book_analyzer.core import book_id_for_bytes, book_id_for_path
 
-    data = (b"0123456789abcdef" * 200_000)  # ~3.2 МБ — несколько чанков
+    data = b"0123456789abcdef" * 200_000  # ~3.2 МБ — несколько чанков
     path = tmp_path / "big.bin"
     path.write_bytes(data)
     assert book_id_for_path(path) == hashlib.sha256(data).hexdigest()

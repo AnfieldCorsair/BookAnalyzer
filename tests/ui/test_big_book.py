@@ -20,8 +20,7 @@ def _big_chapters(chapters: int = 12, paras: int = 150) -> list[Chapter]:
     result = []
     for ch in range(1, chapters + 1):
         body = "\n".join(
-            f"Абзац {i} главы {ch}: Химик сказал сигнал громко и ушёл думать."
-            for i in range(paras)
+            f"Абзац {i} главы {ch}: Химик сказал сигнал громко и ушёл думать." for i in range(paras)
         )
         result.append(Chapter(title=f"Глава {ch}", content=body))
     return result
@@ -93,9 +92,7 @@ def test_continuous_heading_offsets_ignore_title_like_body_line(qtbot, config):
 
     document = reader.text_area.document()
     title_blocks = [
-        block.blockNumber()
-        for block in iter_blocks(document)
-        if block.text() == "Глава 2"
+        block.blockNumber() for block in iter_blocks(document) if block.text() == "Глава 2"
     ]
     assert len(title_blocks) == 2  # строка тела + настоящий заголовок
     fake_block, real_heading = title_blocks

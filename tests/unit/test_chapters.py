@@ -32,10 +32,17 @@ def test_split_without_chapters_keeps_intro_chapter():
         Chapter("Вступление", "Просто текст\nвторая строка", chapter_id="txt:вступление#0")
     ]
     reader = split_chapters(
-        "Просто текст", intro_title="Вступление / Без названия",
+        "Просто текст",
+        intro_title="Вступление / Без названия",
         empty_title="Весь текст / Без глав",
     )
-    assert reader == [Chapter("Вступление / Без названия", "Просто текст", chapter_id="txt:вступление / без названия#0")]
+    assert reader == [
+        Chapter(
+            "Вступление / Без названия",
+            "Просто текст",
+            chapter_id="txt:вступление / без названия#0",
+        )
+    ]
 
 
 def test_split_reader_intro_title_variant():
@@ -52,7 +59,9 @@ def test_heading_without_number_is_not_a_chapter():
     # «Глава о главном» — не заголовок (нет номера ни цифрой, ни словом);
     # «Глава первая» с числительным — заголовок (см. тест ниже про слова).
     chapters = split_chapters("Глава о главном\nТекст\nГлава 2\nДальше")
-    assert chapters[0] == Chapter("Вступление", "Глава о главном\nТекст", chapter_id="txt:вступление#0")
+    assert chapters[0] == Chapter(
+        "Вступление", "Глава о главном\nТекст", chapter_id="txt:вступление#0"
+    )
     assert chapters[1].title == "Глава 2"
 
 
@@ -67,7 +76,10 @@ def test_trailing_heading_without_body_is_kept():
     # Регрессия cleanup: последний заголовок без тела терялся,
     # хотя пустые главы посреди текста сохранялись.
     chapters = split_chapters("Глава 1\nТекст\nГлава 2")
-    assert chapters == [Chapter("Глава 1", "Текст", chapter_id="txt:глава 1#0"), Chapter("Глава 2", "", chapter_id="txt:глава 2#0")]
+    assert chapters == [
+        Chapter("Глава 1", "Текст", chapter_id="txt:глава 1#0"),
+        Chapter("Глава 2", "", chapter_id="txt:глава 2#0"),
+    ]
 
 
 def test_empty_text():

@@ -74,9 +74,7 @@ class CollectionManagerDialog(QDialog):
         right.addWidget(QLabel("Книги (можно несколько)"))
         self.book_list = QListWidget()
         self.book_list.setObjectName("collectionBookList")
-        self.book_list.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
+        self.book_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         right.addWidget(self.book_list)
         assign_row = QHBoxLayout()
         self.collection_edit = QLineEdit()
@@ -139,9 +137,7 @@ class CollectionManagerDialog(QDialog):
         selected = self._selected_collection()
         self.book_list.clear()
         for record in self._library.list_books("title"):
-            item = QListWidgetItem(
-                record.title or record.path.rsplit("/", 1)[-1]
-            )
+            item = QListWidgetItem(record.title or record.path.rsplit("/", 1)[-1])
             item.setData(Qt.ItemDataRole.UserRole, record.book_id)
             if selected and record.collection == selected:
                 item.setSelected(True)
@@ -195,9 +191,7 @@ class CollectionManagerDialog(QDialog):
             return
         others = [name for name in self._counts() if name != source]
         if not others:
-            QMessageBox.information(
-                self, "Объединить коллекции", "Других коллекций пока нет."
-            )
+            QMessageBox.information(self, "Объединить коллекции", "Других коллекций пока нет.")
             return
         target, accepted = QInputDialog.getItem(
             self, "Объединить коллекции", f"Слить «{source}» в:", others, 0, False

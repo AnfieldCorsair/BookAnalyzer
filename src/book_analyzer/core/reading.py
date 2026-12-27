@@ -179,9 +179,7 @@ class ReadingSession:
             return False
         if sum(s.duration_seconds for s in finale) < _FINISHED_MIN_FINALE_SECONDS:
             return False
-        timed = [
-            s for s in self.segments if parse_iso_datetime(s.started_at) is not None
-        ]
+        timed = [s for s in self.segments if parse_iso_datetime(s.started_at) is not None]
         if len(timed) != len(self.segments):
             return False  # без валидных отметок монотонность не доказать
         ordered = sorted(timed, key=lambda s: s.started_at)
@@ -327,9 +325,7 @@ def _segment_day_pieces(segment: ReadingSegment, tz):
     while cursor < end_local:
         # Граница дня в зоне куска: полночь следующих суток тем же tzinfo.
         next_day = cursor.date() + timedelta(days=1)
-        midnight = datetime(
-            next_day.year, next_day.month, next_day.day, tzinfo=cursor.tzinfo
-        )
+        midnight = datetime(next_day.year, next_day.month, next_day.day, tzinfo=cursor.tzinfo)
         piece_end = min(midnight, end_local)
         pieces.append((cursor.date().isoformat(), (piece_end - cursor).total_seconds()))
         cursor = piece_end
@@ -469,8 +465,6 @@ def reading_overview(
         books_opened=len(books),
         books_finished=sum(1 for book in books.values() if book.finished),
         days_read=sum(1 for day in daily.values() if day.seconds > 0),
-        streak=current_reading_streak(
-            session_list, today=today, goal_minutes=goal_minutes, tz=tz
-        ),
+        streak=current_reading_streak(session_list, today=today, goal_minutes=goal_minutes, tz=tz),
         today=today_stats,
     )

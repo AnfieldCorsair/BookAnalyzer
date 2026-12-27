@@ -50,7 +50,14 @@ def draw_icon(size: int = SIZE) -> QImage:
     cx, cy = size * 0.50, size * 0.34
     half_w, height = size * 0.30, size * 0.38
     page.moveTo(cx, cy)
-    page.cubicTo(cx - half_w * 0.55, cy - size * 0.07, cx - half_w, cy + size * 0.02, cx - half_w, cy + height)
+    page.cubicTo(
+        cx - half_w * 0.55,
+        cy - size * 0.07,
+        cx - half_w,
+        cy + size * 0.02,
+        cx - half_w,
+        cy + height,
+    )
     page.lineTo(cx, cy + height - size * 0.06)
     page.lineTo(cx + half_w, cy + height)
     page.cubicTo(cx + half_w, cy + size * 0.02, cx + half_w * 0.55, cy - size * 0.07, cx, cy)

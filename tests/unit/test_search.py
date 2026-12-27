@@ -36,9 +36,7 @@ def _zip_bytes(members: dict[str, str]) -> bytes:
 
 
 def _docx_bytes(paragraphs: list[str]) -> bytes:
-    body = "".join(
-        f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs
-    )
+    body = "".join(f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
     xml = (
         '<?xml version="1.0"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -91,7 +89,9 @@ def test_extract_epub_and_fb2_have_chapters():
     fb2 = extract_document(make_fb2_bytes(), "book.fb2")
     assert fb2.format == "fb2" and fb2.title == "Тестовая книга ФБ2"
     zipped = extract_document(make_fb2_zip_bytes(), "book.fb2.zip")
-    assert zipped.format == "fb2" and len(zipped.chapters or ()) == 3  # с вложенным «Подразделом» (#20)
+    assert (
+        zipped.format == "fb2" and len(zipped.chapters or ()) == 3
+    )  # с вложенным «Подразделом» (#20)
 
 
 def test_extract_html_docx_odt_rtf():
@@ -104,9 +104,7 @@ def test_extract_html_docx_odt_rtf():
     assert doc.format == "html"
     assert doc.text.splitlines() == ["Глава", "Сигнал & шум"]
 
-    docx = extract_document(
-        _docx_bytes(["Первый абзац сигнал", "Второй абзац"]), "doc.docx"
-    )
+    docx = extract_document(_docx_bytes(["Первый абзац сигнал", "Второй абзац"]), "doc.docx")
     assert docx.format == "docx"
     assert docx.text == "Первый абзац сигнал\nВторой абзац"
 
@@ -197,9 +195,7 @@ def test_search_in_book_maps_chapters_and_lines():
 
 def _mixed_folder(tmp_path):
     (tmp_path / "a.txt").write_bytes(
-        "Глава 1\nСигнал звучал громко.\nГлава 2\nТишина и снова сигнал.\n".encode(
-            "cp1251"
-        )
+        "Глава 1\nСигнал звучал громко.\nГлава 2\nТишина и снова сигнал.\n".encode("cp1251")
     )
     (tmp_path / "b.md").write_text("# Заметка\nЗдесь сигнал один.\n", encoding="utf-8")
     (tmp_path / "c.html").write_text(
@@ -270,7 +266,9 @@ def test_search_folder_recursive_truncation_and_size(tmp_path):
     # Потоковый HTML ищется по сырому markup: совпадение в <script> тоже видно.
     assert oversized.total_matches == 2 + 1 + 2 + 1  # без docx/odt/rtf/epub/fb2
     assert oversized.files_searched == 4
-    too_big = {path.rsplit("/", 1)[-1] for path, msg in oversized.errors if "слишком большой" in msg}
+    too_big = {
+        path.rsplit("/", 1)[-1] for path, msg in oversized.errors if "слишком большой" in msg
+    }
     assert {"d.docx", "e.odt", "f.rtf", "book.epub", "book.fb2"} <= too_big
 
 
@@ -302,9 +300,7 @@ def test_search_folder_md_hit_has_chapter():
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, "n.md").write_text(
-            "Преамбула.\n# Глава окна\nсигнал строка\n", encoding="utf-8"
-        )
+        Path(tmp, "n.md").write_text("Преамбула.\n# Глава окна\nсигнал строка\n", encoding="utf-8")
         result = search_folder(tmp, "сигнал")
         assert result.total_matches == 1
         assert result.hits[0].chapter_title == "Глава окна"
@@ -334,12 +330,14 @@ def test_docx_headers_footers_and_footnotes_as_lines():
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
         "<w:body><w:p><w:r><w:t>Основной текст</w:t></w:r></w:p></w:body></w:document>"
     )
+
     def part(text):
         return (
             '<?xml version="1.0"?>'
             '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
             f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"
         )
+
     data = _zip_bytes(
         {
             "word/document.xml": body,
@@ -364,7 +362,7 @@ def test_odt_notes_as_separate_lines_not_inline():
         "<office:body><office:text>"
         "<text:p>Основная строка"
         '<text:note text:id="ftn1" text:note-class="footnote">'
-        '<text:note-citation>1</text:note-citation>'
+        "<text:note-citation>1</text:note-citation>"
         "<text:note-body><text:p>текст сноски</text:p></text:note-body>"
         "</text:note>"
         " с продолжением</text:p>"
@@ -560,9 +558,7 @@ def test_search_folder_stream_events_and_cancel(tmp_path):
     assert isinstance(final, FolderSearchResult)
     assert final.cancelled is True
     assert final.total_matches < 4
-    assert sum(
-        e.count for e in events if isinstance(e, FolderFileResult)
-    ) == final.total_matches
+    assert sum(e.count for e in events if isinstance(e, FolderFileResult)) == final.total_matches
 
 
 def test_iter_searchable_files_skips_hidden_and_symlink_loops(tmp_path):
@@ -610,9 +606,7 @@ def test_docx_tables_and_image_marker():
         "<w:p><w:r><w:t>После таблицы</w:t></w:r></w:p>"
         "</w:body></w:document>"
     )
-    doc = extract_document(
-        _zip_bytes({"word/document.xml": body}), "doc.docx"
-    )
+    doc = extract_document(_zip_bytes({"word/document.xml": body}), "doc.docx")
     lines = doc.text.splitlines()
     assert lines[0] == "До таблицы"
     assert "Имя | Значение" in lines  # строка таблицы — одна строка, как FB2
@@ -637,7 +631,7 @@ def test_odt_tables_and_image_marker():
         "<table:table-cell><text:p>сигнал</text:p></table:table-cell>"
         "</table:table-row>"
         "</table:table>"
-        '<text:p><draw:frame><draw:image/></draw:frame></text:p>'
+        "<text:p><draw:frame><draw:image/></draw:frame></text:p>"
         "<text:p>Заключение</text:p>"
         "</office:text></office:body></office:document-content>"
     )
@@ -682,9 +676,7 @@ def test_search_book_page_single_pass_total_spans_and_lines():
 
     # Вторая страница: спаны переданы из первой — результат тот же, а
     # подстрочный пересчёт не нужен (spans приняты как есть).
-    page2 = search_book_page(
-        text, chapters, "альфа", limit=2, offset=2, spans=page.spans
-    )
+    page2 = search_book_page(text, chapters, "альфа", limit=2, offset=2, spans=page.spans)
     assert page2.total == 4
     assert [h.line_no for h in page2.hits] == [5, 5]
     assert [h.chapter_index for h in page2.hits] == [1, 1]

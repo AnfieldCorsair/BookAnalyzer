@@ -25,9 +25,7 @@ def make_annotation(**kwargs):
 
 
 def test_annotation_dict_roundtrip():
-    annotation = make_annotation(
-        prefix="первый ", suffix=" второй", note="важно", color="blue"
-    )
+    annotation = make_annotation(prefix="первый ", suffix=" второй", note="важно", color="blue")
     restored = Annotation.from_dict(annotation.to_dict())
     assert restored == annotation
 
@@ -222,9 +220,7 @@ def test_store_partial_garbage_backed_up(tmp_path):
     store = AnnotationStore(path)
     assert [a.quote for a in store.all()] == ["живая"]
     store.add(make_annotation(quote="ещё"))
-    backup = json.loads(
-        path.with_name("annotations.json.bak").read_text(encoding="utf-8")
-    )
+    backup = json.loads(path.with_name("annotations.json.bak").read_text(encoding="utf-8"))
     assert len(backup["annotations"]) == 2  # оригинал с битой записью цел
 
 
@@ -327,9 +323,7 @@ def test_export_markdown_color_labels_and_heading_escaping():
     annotations = [
         make_annotation(chapter_index=0, quote="строка", color="pink"),
     ]
-    text = export_markdown(
-        annotations, ["# Глава с решёткой"], "# Книга\n## Подделка заголовка"
-    )
+    text = export_markdown(annotations, ["# Глава с решёткой"], "# Книга\n## Подделка заголовка")
     assert text.splitlines()[0] == "# \\# Книга ## Подделка заголовка"
     assert "\n## Подделка заголовка" not in text  # инъекции структуры нет
     assert "## \\# Глава с решёткой" in text

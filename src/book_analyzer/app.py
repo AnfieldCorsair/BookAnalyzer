@@ -33,12 +33,13 @@ def setup_logging(log_dir: str | Path) -> Path:
     try:
         directory.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
-            log_path, maxBytes=1_000_000, backupCount=2,
-            encoding="utf-8", delay=True,
+            log_path,
+            maxBytes=1_000_000,
+            backupCount=2,
+            encoding="utf-8",
+            delay=True,
         )
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         root = logging.getLogger()
         root.addHandler(handler)
         root.setLevel(logging.INFO)
@@ -60,9 +61,7 @@ def _install_excepthook() -> None:
     original_hook = sys.excepthook
 
     def hook(exc_type, exc_value, exc_tb) -> None:
-        logger.exception(
-            "Непойманное исключение", exc_info=(exc_type, exc_value, exc_tb)
-        )
+        logger.exception("Непойманное исключение", exc_info=(exc_type, exc_value, exc_tb))
         if QApplication.instance() is not None:
             QMessageBox.critical(
                 None,
@@ -75,22 +74,26 @@ def _install_excepthook() -> None:
 
     sys.excepthook = hook
 
+
 from book_analyzer import __version__
 from book_analyzer.config import ConfigManager
 from book_analyzer.ui.fonts import ensure_fonts_registered
 from book_analyzer.ui.main_window import MainWindow
 
 
-def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
+def create_app(
+    argv: list[str] | None = None, config_path: str | Path | None = None
+) -> tuple[QApplication, MainWindow]:
     """Создать QApplication и главное окно (для тестов и ``main``).
 
     Конфиг берётся из платформенной папки (см. ``config.resolve_config_path``)
-    с одноразовой миграцией старого `./config.json`.
+    с одноразовой миграцией старого `./config.json`; явный ``config_path``
+    (тесты) отключает и папку пользователя, и миграцию.
     """
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("BookAnalyzer")
     app.setOrganizationName("AnfieldCorsair")
-    config = ConfigManager()
+    config = ConfigManager(config_path)
     setup_logging(config.path.parent)
     # Встроенные + пользовательские шрифты — после создания QApplication.
     ensure_fonts_registered(config)
@@ -114,6 +117,14 @@ def main(argv: list[str] | None = None) -> int:
         app.processEvents()
         window.close()
         return 0
+
+    # Позиционный аргумент — файл книги для открытия при старте
+    # (``BookAnalyzer.exe book.txt``, будущие ассоциации файлов).
+    positional = [arg for arg in args if not arg.startswith("-")]
+    if positional:
+        candidate = Path(positional[0])
+        if candidate.is_file():
+            window.load_book(candidate)
 
     window.show()
     return app.exec()

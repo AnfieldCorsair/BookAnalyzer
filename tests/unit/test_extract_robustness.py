@@ -27,7 +27,7 @@ OPF = (
     b'<?xml version="1.0"?>'
     b'<package xmlns="http://www.idpf.org/2007/opf"><manifest>'
     b'<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
-    b"</manifest><spine><itemref idref=\"c1\"/></spine></package>"
+    b'</manifest><spine><itemref idref="c1"/></spine></package>'
 )
 CHAPTER = b"<html><body><p>" + b"word " * 2000 + b"</p></body></html>"
 
@@ -204,9 +204,7 @@ def test_docx_deep_nesting_rejected():
     deep = b"<w:p>" * 3000 + b"text" + b"</w:p>" * 3000
     document = (
         b'<w:document xmlns:w="http://schemas.openxmlformats.org/'
-        b'wordprocessingml/2006/main"><w:body>'
-        + deep
-        + b"</w:body></w:document>"
+        b'wordprocessingml/2006/main"><w:body>' + deep + b"</w:body></w:document>"
     )
     with pytest.raises(ExtractError, match="DOCX"):
         extract_document(_zip({"word/document.xml": document}), "book.docx")

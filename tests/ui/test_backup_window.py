@@ -50,9 +50,7 @@ def _seed_window(main_window, tmp_path) -> tuple[Path, str]:
     return book, record.book_id
 
 
-def test_export_backup_collects_library_annotations_and_covers(
-    main_window, tmp_path
-):
+def test_export_backup_collects_library_annotations_and_covers(main_window, tmp_path):
     _book_path, book_id = _seed_window(main_window, tmp_path)
     target = tmp_path / "backup.zip"
 
@@ -160,9 +158,7 @@ def test_backup_dialogs_round_trip(main_window, qtbot, tmp_path, monkeypatch):
 # --- #28 meta_plus: журнал, мета конфига, откат обложек ----------------------
 
 
-def test_meta_plus_round_trip_sessions_bookmarks_goal(
-    main_window, qtbot, tmp_path
-):
+def test_meta_plus_round_trip_sessions_bookmarks_goal(main_window, qtbot, tmp_path):
     from book_analyzer.core import ReadingSegment, ReadingSession
 
     book_path, book_id = _seed_window(main_window, tmp_path)

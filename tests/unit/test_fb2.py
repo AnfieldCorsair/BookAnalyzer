@@ -64,9 +64,7 @@ def test_read_book_full_detailed_fb2(tmp_path):
 
 
 def test_library_format_fb2_and_iter_includes_zip(tmp_path):
-    record = build_record(
-        book_id="x", path="/books/a.fb2.zip", title="Книга", format="fb2"
-    )
+    record = build_record(book_id="x", path="/books/a.fb2.zip", title="Книга", format="fb2")
     assert BookRecord.from_dict(record.to_dict()).format == "fb2"
     (tmp_path / "a.fb2").write_bytes(make_fb2_bytes())
     (tmp_path / "b.fb2.zip").write_bytes(make_fb2_zip_bytes())
@@ -150,7 +148,11 @@ def test_deeply_nested_sections_flatten_preorder():
   </body>"""
     book = parse_fb2(_custom_fb2(bodies))
     assert [c.title for c in book.chapters] == [
-        "Раздел А", "Раздел Б", "Раздел В", "Раздел Б2", "Раздел Г",
+        "Раздел А",
+        "Раздел Б",
+        "Раздел В",
+        "Раздел Б2",
+        "Раздел Г",
     ]
     assert [c.chapter_id for c in book.chapters] == ["a", "b", "c", "", ""]
     assert "Текст В." in book.chapters[2].content
@@ -175,9 +177,7 @@ def test_fb2_zip_prefers_member_matching_title_info():
     # Большой ложный кандидат с чужим названием и маленький настоящий,
     # чьё имя файла совпадает с его title-info.
     decoy = _fb2_text(title="Совершенно другая книга")
-    decoy = decoy.replace(
-        "Химик сказал сигнал громко.", "Химик сказал сигнал громко. " * 400
-    )
+    decoy = decoy.replace("Химик сказал сигнал громко.", "Химик сказал сигнал громко. " * 400)
     real = make_fb2_bytes(title="Нужная Книга")
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:

@@ -293,9 +293,7 @@ def main() -> int:
         folder_window.set_folder(tmp_path)
         folder_window.query_edit.setText("сигнал")
         finished = {"done": False}
-        folder_window.search_finished.connect(
-            lambda _result: finished.__setitem__("done", True)
-        )
+        folder_window.search_finished.connect(lambda _result: finished.__setitem__("done", True))
         folder_window.run_search()
         deadline = time.time() + 30
         while not finished["done"] and time.time() < deadline:
@@ -370,11 +368,7 @@ def main() -> int:
                 "demo-before",
                 "demob",
                 "Тихий Дон",
-                [
-                    _demo_segment(
-                        today_demo - _timedelta(days=2), 0, 30, 0, 0, 200
-                    )
-                ],
+                [_demo_segment(today_demo - _timedelta(days=2), 0, 30, 0, 0, 200)],
             )
         )
         stats_window = window.open_reading_stats()

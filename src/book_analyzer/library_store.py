@@ -82,9 +82,7 @@ class LibraryStore:
                 record, path=normalize_book_path(record.path) or record.path
             )
         if skipped:
-            logger.warning(
-                "Пропущено битых записей библиотеки в %s: %d", self.path, skipped
-            )
+            logger.warning("Пропущено битых записей библиотеки в %s: %d", self.path, skipped)
             self._needs_backup = True
 
     def _payload_books(self, data: Any) -> list[Any] | None:
@@ -305,11 +303,7 @@ class LibraryStore:
         # без коллекции) её не сбрасывает, снять можно только явно
         # через set_collection. Та же защита, что и у обложки выше.
         collection_name = record.collection
-        if (
-            not collection_name
-            and previous is not None
-            and previous.book_id == record.book_id
-        ):
+        if not collection_name and previous is not None and previous.book_id == record.book_id:
             collection_name = previous.collection
         # Пользовательские название/автор/обложка (диалог свойств, #56) —
         # та же защита: свежевыведенные из файла значения их не затирают.
@@ -326,7 +320,9 @@ class LibraryStore:
             custom_title=custom_title,
             custom_author=custom_author,
             custom_cover=custom_cover,
-            added_at=previous.added_at if previous is not None and previous.added_at else record.added_at or moment,
+            added_at=previous.added_at
+            if previous is not None and previous.added_at
+            else record.added_at or moment,
             last_opened_at=moment,
         )
         merged = replace(merged, path=normalize_book_path(merged.path) or merged.path)
@@ -356,9 +352,7 @@ class LibraryStore:
         record = self._books.get(book_id)
         if record is None:
             return None
-        updated = replace(
-            record, path=normalize_book_path(new_path) or new_path
-        )
+        updated = replace(record, path=normalize_book_path(new_path) or new_path)
         self._books[book_id] = updated
         self.save()
         return updated
@@ -373,9 +367,7 @@ class LibraryStore:
         self.save()
         return updated
 
-    def set_collection_many(
-        self, book_ids: Iterable[str], collection: str
-    ) -> int:
+    def set_collection_many(self, book_ids: Iterable[str], collection: str) -> int:
         """Назначить коллекцию сразу нескольким книгам (один сейв, пакетно)."""
         target = collection.strip()
         changed = 0
@@ -389,9 +381,7 @@ class LibraryStore:
             self.save()
         return changed
 
-    def _rewrite_collection(
-        self, predicate: Callable[[BookRecord], bool], target: str
-    ) -> int:
+    def _rewrite_collection(self, predicate: Callable[[BookRecord], bool], target: str) -> int:
         changed = 0
         for book_id, record in list(self._books.items()):
             if predicate(record) and record.collection != target:
@@ -406,9 +396,7 @@ class LibraryStore:
         source = old.strip()
         if not source:
             return 0
-        return self._rewrite_collection(
-            lambda record: record.collection == source, new.strip()
-        )
+        return self._rewrite_collection(lambda record: record.collection == source, new.strip())
 
     def merge_collection(self, source: str, target: str) -> int:
         """Слить коллекцию ``source`` в ``target`` (книги source → target)."""
@@ -447,9 +435,7 @@ class LibraryStore:
         self.save()
         return updated
 
-    def set_custom_cover(
-        self, book_id: str, data: bytes, extension: str
-    ) -> BookRecord | None:
+    def set_custom_cover(self, book_id: str, data: bytes, extension: str) -> BookRecord | None:
         """Своя обложка из файла пользователя: ``<book_id>-custom<ext>``.
 
         Расширение нормализуется (``.jpeg`` → ``.jpg``) и проверяется по

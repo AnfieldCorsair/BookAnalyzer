@@ -146,10 +146,35 @@ def iter_searchable_files(
 # ---------------------------------------------------------------------------
 
 _HTML_BLOCKS = {
-    "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt",
-    "figcaption", "figure", "footer", "header", "li", "main", "nav", "ol",
-    "p", "section", "table", "td", "th", "tr", "ul",
-    "h1", "h2", "h3", "h4", "h5", "h6",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
 }
 _HTML_SKIP = {"script", "style", "head"}
 
@@ -202,16 +227,14 @@ def _html_text_and_title(html_text: str) -> tuple[str, str]:
     parser = _HTMLTextParser()
     parser.feed(html_text)
     parser.close()
-    lines = [
-        re.sub(r"\s+", " ", line).strip() for line in "".join(parser.parts).splitlines()
-    ]
+    lines = [re.sub(r"\s+", " ", line).strip() for line in "".join(parser.parts).splitlines()]
     title = " ".join("".join(parser.title_parts).split())
     return "\n".join(line for line in lines if line), title
 
 
 def _looks_like_html(text: str) -> bool:
     head = text.lstrip()[:512].casefold()
-    return ("<html" in head or "<!doctype html" in head or "<body" in head)
+    return "<html" in head or "<!doctype html" in head or "<body" in head
 
 
 def _decode_markup_bytes(data: bytes) -> str:
@@ -308,9 +331,7 @@ def _word_part_paragraphs(raw: bytes, skip: set[str]) -> list[str]:
     ]
 
 
-def _docx_body_lines(
-    elem: ElementTree.Element, skip: set[str], out: list[str]
-) -> None:
+def _docx_body_lines(elem: ElementTree.Element, skip: set[str], out: list[str]) -> None:
     """Строки тела DOCX в порядке документа: абзацы и строки таблиц (#23).
 
     Таблица (``w:tbl``) сворачивается в строки «ячейка | ячейка» — как во
@@ -507,9 +528,26 @@ def _odt_to_text(data: bytes) -> str:
 # ---------------------------------------------------------------------------
 
 _RTF_SKIP_DESTINATIONS = {
-    "annotation", "colortbl", "datastore", "fonttbl", "footer", "footerl",
-    "footerr", "footnote", "header", "headerl", "headerr", "info", "listoverridetable",
-    "listtable", "object", "pict", "rsidtbl", "stylesheet", "themelang", "xmlnstbl",
+    "annotation",
+    "colortbl",
+    "datastore",
+    "fonttbl",
+    "footer",
+    "footerl",
+    "footerr",
+    "footnote",
+    "header",
+    "headerl",
+    "headerr",
+    "info",
+    "listoverridetable",
+    "listtable",
+    "object",
+    "pict",
+    "rsidtbl",
+    "stylesheet",
+    "themelang",
+    "xmlnstbl",
 }
 _RTF_HEX = set("0123456789abcdefABCDEF")
 
@@ -553,9 +591,7 @@ def rtf_to_text(data: bytes) -> str:
                 # Картинка не читается текстом — явный маркер вместо дыры (#23);
                 # содержимое группы по-прежнему служебное и пропускается.
                 out.append("\n[изображение]\n")
-            skip_stack.append(
-                skip_stack[-1] or _rtf_group_is_destination(raw, i + 1)
-            )
+            skip_stack.append(skip_stack[-1] or _rtf_group_is_destination(raw, i + 1))
             uc_stack.append(uc_stack[-1])
             i += 1
             continue
@@ -578,9 +614,7 @@ def rtf_to_text(data: bytes) -> str:
                     and not skip_stack[-1]
                 ):
                     out.append(
-                        bytes([int(pair, 16)]).decode(
-                            _rtf_codec(codepage), errors="replace"
-                        )
+                        bytes([int(pair, 16)]).decode(_rtf_codec(codepage), errors="replace")
                     )
                 i += 4
                 continue
@@ -710,7 +744,7 @@ def _markdown_chapters_and_spans(
     chapters: list[Chapter] = []
     spans: list[tuple[int, int]] = []
     current_title: str | None = None
-    buffer = []
+    buffer: list[str] = []
     content_start: int | None = None
     content_end = 0
     offset = 0
@@ -775,9 +809,7 @@ def _zip_mimetype(data: bytes) -> str:
     return ""
 
 
-def _extract_zip_by_members(
-    data: bytes, fmt: str | None
-) -> ExtractedDocument:
+def _extract_zip_by_members(data: bytes, fmt: str | None) -> ExtractedDocument:
     """Диспетч ZIP по членам архива, а не по расширению имени (#21).
 
     Приоритет содержимого: .fb2 внутри → word/document.xml (DOCX) →

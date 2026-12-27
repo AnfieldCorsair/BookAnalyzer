@@ -76,17 +76,13 @@ class _FolderSearchWorker(QThread):
                     self.file_done.emit(event)
         except ValueError:
             # Пустой запрос отлавливается до старта потока; здесь — страховка.
-            result = FolderSearchResult(
-                hits=(), total_matches=0, files_searched=0, cancelled=True
-            )
+            result = FolderSearchResult(hits=(), total_matches=0, files_searched=0, cancelled=True)
         except Exception as exc:  # P1-7: поток не должен умирать молча
             logger.exception("Поиск по папке упал в воркере")
             self.failed.emit(str(exc))
             return
         if result is None:
-            result = FolderSearchResult(
-                hits=(), total_matches=0, files_searched=0, cancelled=True
-            )
+            result = FolderSearchResult(hits=(), total_matches=0, files_searched=0, cancelled=True)
         self.finished_result.emit(result)
 
 
@@ -176,9 +172,7 @@ class FolderSearchWindow(QWidget):
         self.file_limit_spin = QSpinBox()
         self.file_limit_spin.setObjectName("folderSearchFileLimitSpin")
         self.file_limit_spin.setRange(0, 4096)
-        saved_limit = (
-            self._config.get("folder_search_file_limit_mb") if self._config else None
-        )
+        saved_limit = self._config.get("folder_search_file_limit_mb") if self._config else None
         self.file_limit_spin.setValue(
             int(saved_limit)
             if isinstance(saved_limit, (int, float))
@@ -190,9 +184,7 @@ class FolderSearchWindow(QWidget):
         )
         if self._config is not None:
             self.file_limit_spin.valueChanged.connect(
-                lambda value: self._config.set(
-                    "folder_search_file_limit_mb", value
-                )
+                lambda value: self._config.set("folder_search_file_limit_mb", value)
             )
         query_row.addWidget(self.file_limit_spin)
         self.cancel_button = QPushButton("Отменить")
@@ -260,9 +252,7 @@ class FolderSearchWindow(QWidget):
             self._worker.requestInterruption()
             self._worker.wait()
         limit_mb = self.file_limit_spin.value()
-        max_file_size = (
-            1 << 62 if limit_mb == 0 else limit_mb * 1024 * 1024
-        )
+        max_file_size = 1 << 62 if limit_mb == 0 else limit_mb * 1024 * 1024
         recursive = self.recursive_box.isChecked()
         # Знаменатель прогресса сообщает воркер первым событием потока
         # (perf #13): UI больше не обходит папку сам, а ядро — второй раз.
@@ -300,9 +290,7 @@ class FolderSearchWindow(QWidget):
             self.cancel_button.setEnabled(False)
             self.summary_label.setText("Отмена…")
 
-    def _append_file_block(
-        self, file_path: str, hits: tuple[SearchHit, ...], count: int
-    ) -> None:
+    def _append_file_block(self, file_path: str, hits: tuple[SearchHit, ...], count: int) -> None:
         """Заголовок файла со счётчиком + строки его совпадений."""
         fmt = hits[0].format if hits else ""
         header = QListWidgetItem(
@@ -338,9 +326,7 @@ class FolderSearchWindow(QWidget):
                 f"· прочитано файлов: {self._progress_text()}"
             )
         else:
-            self.summary_label.setText(
-                f"Поиск… прочитано файлов: {self._progress_text()}"
-            )
+            self.summary_label.setText(f"Поиск… прочитано файлов: {self._progress_text()}")
 
     def _on_search_failed(self, message: str) -> None:
         """Движок упал в воркере: сброс состояния и видимая ошибка (P1-7)."""

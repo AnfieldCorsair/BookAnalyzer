@@ -52,9 +52,7 @@ def tall_book(chapters_lines=60):
     return "".join(chunks)
 
 
-def test_continuous_mode_shows_all_chapters_and_tracks_position(
-    qtbot, loaded_window, config
-):
+def test_continuous_mode_shows_all_chapters_and_tracks_position(qtbot, loaded_window, config):
     loaded_window.load_text(tall_book(), "books/demo.txt")
     reader = open_sample_reader(loaded_window)
     reader.continuous_mode_button.click()
@@ -98,9 +96,7 @@ def test_continuous_bookmark_roundtrip(qtbot, loaded_window, config):
 
 def test_progress_and_remaining_time(qtbot, loaded_window):
     # 600 слов: на старте ≈3 мин, в последней главе — заметно меньше.
-    big_text = (
-        "Глава 1\n" + "слово " * 300 + "\nГлава 2\n" + "слово " * 300 + "\n"
-    )
+    big_text = "Глава 1\n" + "слово " * 300 + "\nГлава 2\n" + "слово " * 300 + "\n"
     loaded_window.load_text(big_text, "books/demo.txt")
     reader = open_sample_reader(loaded_window)
     assert reader.progress_bar.weights and len(reader.progress_bar.weights) == 2

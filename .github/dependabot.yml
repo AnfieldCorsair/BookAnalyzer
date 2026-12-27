@@ -1,0 +1,12 @@
+# Обновления экшенов (SHA-пины в workflow) и Python-зависимостей (pyproject).
+# Релизная сборка остаётся воспроизводимой: bump приходит PR'ом, а не молча.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
